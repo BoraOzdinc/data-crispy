@@ -725,6 +725,63 @@ function applyDefaultTimeFilter(question: string, sqlQuery: string, source: stri
     return sqlQuery;
 }
 
+// Helper function to parse time intervals from questions
+function parseTimeInterval(question: string): string | null {
+    const questionLower = question.toLowerCase();
+
+    // Match patterns like "last X unit", "past X unit", "previous X unit"
+    const timePattern = /\b(last|past|previous)\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(second|minute|hour|day|week|month|quarter|year)s?\b/i;
+    const match = timePattern.exec(questionLower);
+
+    if (match) {
+        const quantity = match[2];
+        const unit = match[3];
+
+        if (!quantity || !unit) return null;
+
+        // Convert word numbers to digits
+        const numberMap: Record<string, number> = {
+            'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5,
+            'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10,
+            'eleven': 11, 'twelve': 12
+        };
+
+        const num = numberMap[quantity.toLowerCase()] ?? parseInt(quantity);
+
+        // Convert months/years to days for BigQuery compatibility
+        let dayEquivalent: number;
+        switch (unit.toLowerCase()) {
+            case 'month':
+                dayEquivalent = num * 30; // Approximate months as 30 days
+                break;
+            case 'quarter':
+                dayEquivalent = num * 90; // Quarter = 3 months
+                break;
+            case 'year':
+                dayEquivalent = num * 365; // Approximate years as 365 days
+                break;
+            case 'week':
+                dayEquivalent = num * 7;
+                break;
+            default:
+                dayEquivalent = num; // For day, hour, minute, second - use as is
+        }
+
+        return `INTERVAL ${dayEquivalent} DAY`;
+    }
+
+    // Handle "this X" patterns
+    const thisPattern = /\bthis\s+(second|minute|hour|day|week|month|quarter|year)\b/i;
+    const thisMatch = thisPattern.exec(questionLower);
+    if (thisMatch?.[1]) {
+        const unit = thisMatch[1].toUpperCase();
+        // "this month" means current month, so we might not need a filter or need different logic
+        return null; // Let the AI handle "this" periods differently
+    }
+
+    return null;
+}
+
 // Helper function to get appropriate time column for a source
 function getTimeColumnForSource(source: string): string | null {
     const timeColumnMapping: Record<string, string[]> = {
@@ -1205,6 +1262,8 @@ async function generateSQLWithGemini(
             }).join('\n\n')
             : `Dataset: ${schemaName}\n(No detailed schema information available - will provide basic table listing)`;
 
+        const parsedTimeInterval = parseTimeInterval(userQuestion);
+
         const prompt = `You are a SQL expert. Given the following BigQuery table schemas in the dataset "${schemaName}", generate a valid BigQuery SQL query that answers the user's question.
 
 IMPORTANT RULES:
@@ -1215,6 +1274,23 @@ IMPORTANT RULES:
 5. Limit results to a reasonable number (use LIMIT 1000 unless specifically asked for more)
 6. Use appropriate JOINs when needed
 7. Handle NULL values appropriately
+8. For time-based queries, use correct BigQuery INTERVAL syntax:
+   - For MONTH/YEAR intervals with TIMESTAMP columns, convert to DAYS: "last month" = INTERVAL 30 DAY, "last 3 months" = INTERVAL 90 DAY
+   - For DAY/HOUR/MINUTE intervals, use directly: "last week" = INTERVAL 7 DAY, "last hour" = INTERVAL 1 HOUR
+   - Use TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL X UNIT) for timestamp columns
+   - Use DATE_SUB(CURRENT_DATE(), INTERVAL X UNIT) for date columns
+   - Examples:
+     * "last month" → TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY)
+     * "last 3 months" → TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 90 DAY)
+     * "last week" → TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 7 DAY)
+     * "last year" → TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 365 DAY)
+9. For text/name matching, use flexible case-insensitive comparisons:
+   - Use LOWER(column) LIKE LOWER('%value%') for partial name matches
+   - This finds names like "Bora", "BoraOzdinc", "Ozdinc Bora", etc.
+   - For multi-word names, consider splitting and searching for individual components
+   - Example: LOWER(author_name) LIKE LOWER('%Bora%') instead of author_name = 'Bora'
+   - This is especially important for names, usernames, and text fields where variations exist
+   ${parsedTimeInterval ? `TIME INTERVAL DETECTED: The question contains time filtering - ensure you use DAYS for MONTH/YEAR intervals with TIMESTAMP columns.` : ''}
 
 TABLE SCHEMAS:
 ${schemaDescription}
