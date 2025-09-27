@@ -10,26 +10,6 @@ import { type AdapterAccount } from "next-auth/adapters";
  */
 export const createTable = pgTableCreator((name) => `data-crispy_${name}`);
 
-export const posts = createTable(
-  "post",
-  (d) => ({
-    id: d.integer().primaryKey().generatedByDefaultAsIdentity(),
-    name: d.varchar({ length: 256 }),
-    createdById: d
-      .varchar({ length: 255 })
-      .notNull()
-      .references(() => users.id),
-    createdAt: d
-      .timestamp({ withTimezone: true })
-      .default(sql`CURRENT_TIMESTAMP`)
-      .notNull(),
-    updatedAt: d.timestamp({ withTimezone: true }).$onUpdate(() => new Date()),
-  }),
-  (t) => [
-    index("created_by_idx").on(t.createdById),
-    index("name_idx").on(t.name),
-  ],
-);
 
 export const users = createTable("user", (d) => ({
   id: d
@@ -106,3 +86,26 @@ export const verificationTokens = createTable(
   }),
   (t) => [primaryKey({ columns: [t.identifier, t.token] })],
 );
+
+export const connections = createTable("connection", (d) => ({
+  id: d
+    .varchar({ length: 255 })
+    .notNull()
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  userId: d
+    .varchar({ length: 255 })
+    .notNull()
+    .references(() => users.id),
+  fivetranConnectionId: d.varchar({ length: 255 }).notNull(),
+  serviceName: d.varchar({ length: 255 }).notNull(),
+  schemaName: d.varchar({ length: 255 }).notNull(),
+  setupState: d.varchar({ length: 50 }),
+  syncState: d.varchar({ length: 50 }),
+  updateState: d.varchar({ length: 50 }),
+  schemaStatus: d.varchar({ length: 50 }),
+}));
+
+export const connectionsRelations = relations(connections, ({ one }) => ({
+  user: one(users, { fields: [connections.userId], references: [users.id] }),
+}));
