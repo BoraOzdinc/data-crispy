@@ -1,4 +1,4 @@
-import { relations, sql } from "drizzle-orm";
+import { relations, sql, type InferSelectModel } from "drizzle-orm";
 import { index, pgTableCreator, primaryKey } from "drizzle-orm/pg-core";
 import { type AdapterAccount } from "next-auth/adapters";
 
@@ -105,6 +105,8 @@ export const connections = createTable("connection", (d) => ({
   updateState: d.varchar({ length: 50 }),
   schemaStatus: d.varchar({ length: 50 }),
 }));
+
+export type Connection = InferSelectModel<typeof connections>;
 
 export const connectionsRelations = relations(connections, ({ one }) => ({
   user: one(users, { fields: [connections.userId], references: [users.id] }),
