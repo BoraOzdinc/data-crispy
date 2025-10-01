@@ -2,7 +2,11 @@
 
 import { BigQuery } from "@google-cloud/bigquery";
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import { StringOutputParser } from "@langchain/core/output_parsers";
+import { FewShotPromptTemplate, PromptTemplate } from "@langchain/core/prompts";
+import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import { eq } from "drizzle-orm";
+import { Parser } from "node-sql-parser";
 import { z } from "zod";
 import { env } from "~/env";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
@@ -36,6 +40,1319 @@ class PipelineError extends Error {
 }
 class ValidationError extends PipelineError { constructor(message: string) { super(message, 'VALIDATION_FAILED', false); } }
 class LLMError extends PipelineError { constructor(message: string) { super(message, 'LLM_GENERATION_FAILED', true); } }
+class SQLValidationError extends PipelineError { constructor(message: string) { super(message, 'SQL_VALIDATION_FAILED', false); } }
+
+// =================================================================================
+// SQL VALIDATION SYSTEM
+// =================================================================================
+
+interface SQLValidationResult {
+    isValid: boolean;
+    errors: string[];
+    sanitized: string;
+    warnings: string[];
+}
+
+class SQLValidator {
+    private parser = new Parser();
+    private readonly MAX_QUERY_LIMIT = 100000;
+    private readonly DEFAULT_QUERY_LIMIT = 10000;
+
+    async validateSQL(
+        sql: string,
+        allowedTables: string[],
+        projectId: string,
+        schemaName: string
+    ): Promise<SQLValidationResult> {
+        const errors: string[] = [];
+        const warnings: string[] = [];
+
+        try {
+            // Step 1: Basic syntax validation
+            const syntaxCheck = this.validateSyntax(sql);
+            if (!syntaxCheck.isValid) {
+                return { isValid: false, errors: syntaxCheck.errors, sanitized: '', warnings };
+            }
+
+            // Step 2: Parse SQL to AST
+            let ast: any;
+            try {
+                ast = this.parser.astify(sql, { database: 'BigQuery' });
+            } catch (parseError) {
+                // If standard parsing fails, try with more lenient options
+                console.warn("Standard SQL parsing failed, attempting recovery:", parseError);
+                return {
+                    isValid: false,
+                    errors: [`SQL parsing error: ${(parseError as Error).message}`],
+                    sanitized: '',
+                    warnings
+                };
+            }
+
+            // Step 3: Validate table access
+            const usedTables = this.extractTables(ast);
+            const fullyQualifiedAllowed = allowedTables.map(table =>
+                `${projectId}.${schemaName}.${table}`
+            );
+
+            const unauthorizedTables = usedTables.filter(table => {
+                const normalized = table.replace(/`/g, '').toLowerCase();
+                return !fullyQualifiedAllowed.some(allowed =>
+                    normalized === allowed.toLowerCase() ||
+                    normalized.endsWith(`.${table.split('.').pop()?.toLowerCase()}`)
+                );
+            });
+
+            if (unauthorizedTables.length > 0) {
+                errors.push(`Unauthorized tables detected: ${unauthorizedTables.join(', ')}`);
+                return { isValid: false, errors, sanitized: '', warnings };
+            }
+
+            // Step 4: Check for dangerous operations
+            const dangerCheck = this.containsDangerousOperations(ast);
+            if (dangerCheck.isDangerous) {
+                errors.push(...dangerCheck.reasons);
+                return { isValid: false, errors, sanitized: '', warnings };
+            }
+
+            // Step 5: Validate query complexity
+            const complexityCheck = this.validateComplexity(ast);
+            if (!complexityCheck.isValid) {
+                errors.push(...complexityCheck.errors);
+            }
+            warnings.push(...complexityCheck.warnings);
+
+            // Step 6: Apply safety limits and sanitization
+            const sanitized = this.addSafetyLimits(sql);
+
+            // Step 7: Validate result set size
+            if (!this.hasReasonableLimit(sanitized)) {
+                warnings.push(`Query may return large result sets. Consider adding filters or limiting results.`);
+            }
+
+            return {
+                isValid: errors.length === 0,
+                errors,
+                sanitized: errors.length === 0 ? sanitized : '',
+                warnings
+            };
+
+        } catch (error) {
+            console.error("Unexpected validation error:", error);
+            return {
+                isValid: false,
+                errors: [`Validation error: ${(error as Error).message}`],
+                sanitized: '',
+                warnings
+            };
+        }
+    }
+
+    private validateSyntax(sql: string): { isValid: boolean; errors: string[] } {
+        const errors: string[] = [];
+
+        // Check for empty or whitespace-only queries
+        if (!sql || sql.trim().length === 0) {
+            errors.push("Query cannot be empty");
+            return { isValid: false, errors };
+        }
+
+        // Check for balanced parentheses
+        const openParens = (sql.match(/\(/g) ?? []).length;
+        const closeParens = (sql.match(/\)/g) ?? []).length;
+        if (openParens !== closeParens) {
+            errors.push("Unbalanced parentheses in query");
+        }
+
+        // Check for balanced backticks
+        const backticks = (sql.match(/`/g) ?? []).length;
+        if (backticks % 2 !== 0) {
+            errors.push("Unbalanced backticks in query");
+        }
+
+        // Check for SQL injection patterns
+        const injectionPatterns = [
+            /;\s*DROP/i,
+            /;\s*DELETE/i,
+            /;\s*TRUNCATE/i,
+            /UNION\s+SELECT.*FROM\s+INFORMATION_SCHEMA/i,
+            /--\s*$/m,  // SQL comments at end of line
+            /\/\*.*\*\//s  // Block comments
+        ];
+
+        for (const pattern of injectionPatterns) {
+            if (pattern.test(sql)) {
+                errors.push("Query contains potentially malicious patterns");
+                break;
+            }
+        }
+
+        return { isValid: errors.length === 0, errors };
+    }
+
+    private extractTables(ast: any): string[] {
+        const tables: string[] = [];
+
+        const extractFromNode = (node: any) => {
+            if (!node) return;
+
+            if (node.table) {
+                const tableName = typeof node.table === 'string'
+                    ? node.table
+                    : node.table.table ?? node.table.name;
+                if (tableName) tables.push(tableName);
+            }
+
+            if (node.from) {
+                if (Array.isArray(node.from)) {
+                    node.from.forEach(extractFromNode);
+                } else {
+                    extractFromNode(node.from);
+                }
+            }
+
+            if (node.join) {
+                if (Array.isArray(node.join)) {
+                    node.join.forEach(extractFromNode);
+                } else {
+                    extractFromNode(node.join);
+                }
+            }
+
+            if (node.with) {
+                if (Array.isArray(node.with)) {
+                    node.with.forEach((cte: any) => extractFromNode(cte.stmt));
+                }
+            }
+        };
+
+        if (Array.isArray(ast)) {
+            ast.forEach(extractFromNode);
+        } else {
+            extractFromNode(ast);
+        }
+
+        return [...new Set(tables)];
+    }
+
+    private containsDangerousOperations(ast: any): { isDangerous: boolean; reasons: string[] } {
+        const reasons: string[] = [];
+
+        // Check for DDL/DML operations
+        const dangerousTypes = ['CREATE', 'DROP', 'ALTER', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'GRANT', 'REVOKE'];
+
+        const checkNode = (node: any) => {
+            if (!node) return;
+
+            const nodeType = node.type?.toUpperCase();
+            if (nodeType && dangerousTypes.includes(nodeType)) {
+                reasons.push(`Dangerous operation detected: ${nodeType}`);
+            }
+
+            // Check for nested queries
+            if (node.with) {
+                if (Array.isArray(node.with)) {
+                    node.with.forEach((cte: any) => checkNode(cte.stmt));
+                }
+            }
+
+            // Check for UDFs or EXECUTE statements
+            if (node.expr?.type === 'function') {
+                const funcName = node.expr.name?.toUpperCase();
+                const dangerousFunctions = ['EXECUTE', 'EXEC', 'CALL'];
+                if (funcName && dangerousFunctions.includes(funcName)) {
+                    reasons.push(`Dangerous function detected: ${funcName}`);
+                }
+            }
+        };
+
+        if (Array.isArray(ast)) {
+            ast.forEach(checkNode);
+        } else {
+            checkNode(ast);
+        }
+
+        return { isDangerous: reasons.length > 0, reasons };
+    }
+
+    private validateComplexity(ast: any): { isValid: boolean; errors: string[]; warnings: string[] } {
+        const errors: string[] = [];
+        const warnings: string[] = [];
+        let joinCount = 0;
+        let subqueryCount = 0;
+
+        const analyzeNode = (node: any, depth = 0) => {
+            if (!node) return;
+
+            if (depth > 5) {
+                warnings.push("Query has deep nesting (>5 levels), which may impact performance");
+            }
+
+            if (node.join) {
+                joinCount += Array.isArray(node.join) ? node.join.length : 1;
+            }
+
+            if (node.from) {
+                const fromList = Array.isArray(node.from) ? node.from : [node.from];
+                fromList.forEach((item: any) => {
+                    if (item.expr?.ast) {
+                        subqueryCount++;
+                        analyzeNode(item.expr.ast, depth + 1);
+                    }
+                });
+            }
+
+            if (node.with) {
+                const withList = Array.isArray(node.with) ? node.with : [node.with];
+                withList.forEach((cte: any) => analyzeNode(cte.stmt, depth + 1));
+            }
+        };
+
+        if (Array.isArray(ast)) {
+            ast.forEach(node => analyzeNode(node));
+        } else {
+            analyzeNode(ast);
+        }
+
+        if (joinCount > 10) {
+            warnings.push(`Query contains ${joinCount} joins, which may impact performance`);
+        }
+
+        if (subqueryCount > 5) {
+            warnings.push(`Query contains ${subqueryCount} subqueries, consider optimizing with CTEs`);
+        }
+
+        return { isValid: true, errors, warnings };
+    }
+
+    private addSafetyLimits(sql: string): string {
+        const trimmedSql = sql.trim();
+
+        // Check if LIMIT already exists
+        const limitMatch = /\bLIMIT\s+(\d+)\b/i.exec(trimmedSql);
+
+        if (limitMatch) {
+            const existingLimit = parseInt(limitMatch[1]!, 10);
+
+            // If limit is too high, replace it
+            if (existingLimit > this.MAX_QUERY_LIMIT) {
+                return trimmedSql.replace(
+                    /\bLIMIT\s+\d+\b/i,
+                    `LIMIT ${this.MAX_QUERY_LIMIT}`
+                );
+            }
+
+            return trimmedSql;
+        }
+
+        // Add default limit if none exists
+        return `${trimmedSql}\nLIMIT ${this.DEFAULT_QUERY_LIMIT}`;
+    }
+
+    private hasReasonableLimit(sql: string): boolean {
+        const limitMatch = /\bLIMIT\s+(\d+)\b/i.exec(sql);
+        if (!limitMatch) return false;
+
+        const limit = parseInt(limitMatch[1]!, 10);
+        return limit <= this.DEFAULT_QUERY_LIMIT;
+    }
+}
+
+// Global validator instance
+const sqlValidator = new SQLValidator();
+
+// =================================================================================
+// LANGCHAIN-BASED SQL GENERATION SYSTEM
+// =================================================================================
+
+interface SQLExample {
+    input: string;
+    output: string;
+    context?: string;
+}
+
+class ReliableSQLGenerator {
+    private primaryModel: ChatGoogleGenerativeAI;
+    private fallbackModel: ChatGoogleGenerativeAI;
+    private fastModel: ChatGoogleGenerativeAI;
+    private examples: SQLExample[];
+    private outputParser: StringOutputParser;
+
+    constructor() {
+        // Primary model: Gemini 2.5 Pro for complex queries
+        this.primaryModel = new ChatGoogleGenerativeAI({
+            model: "gemini-2.5-pro",
+            apiKey: env.GOOGLE_GENERATIVE_AI_API_KEY,
+            maxRetries: 3,
+            temperature: 0.1, // Low temperature for deterministic SQL
+            maxOutputTokens: 8192,
+        });
+
+        // Fallback model: Gemini Flash for speed when primary fails
+        this.fallbackModel = new ChatGoogleGenerativeAI({
+            model: "gemini-flash-latest",
+            apiKey: env.GOOGLE_GENERATIVE_AI_API_KEY,
+            maxRetries: 2,
+            temperature: 0.1,
+            maxOutputTokens: 8192,
+        });
+
+        // Fast model: For simple queries and source selection
+        this.fastModel = new ChatGoogleGenerativeAI({
+            model: "gemini-flash-latest",
+            apiKey: env.GOOGLE_GENERATIVE_AI_API_KEY,
+            maxRetries: 2,
+            temperature: 0.2,
+            maxOutputTokens: 2048,
+        });
+
+        this.outputParser = new StringOutputParser();
+        this.examples = this.loadSQLExamples();
+    }
+
+    private loadSQLExamples(): SQLExample[] {
+        // Few-shot examples for better SQL generation
+        return [
+            {
+                input: "Show me total revenue for last 30 days",
+                output: `SELECT 
+    SUM(amount) as total_revenue,
+    COUNT(*) as transaction_count
+FROM \`project.schema.transactions\`
+WHERE DATE(created_at) >= DATE_SUB(CURRENT_DATE(), INTERVAL 30 DAY)
+    AND status = 'completed'`,
+                context: "Financial data with transactions table"
+            },
+            {
+                input: "Top 10 users by engagement",
+                output: `SELECT 
+    user_id,
+    name,
+    COUNT(*) as engagement_count,
+    MAX(last_active) as last_active
+FROM \`project.schema.user_activity\`
+GROUP BY user_id, name
+ORDER BY engagement_count DESC
+LIMIT 10`,
+                context: "User activity tracking"
+            },
+            {
+                input: "Channel performance comparison",
+                output: `SELECT 
+    channel_name,
+    SUM(views) as total_views,
+    SUM(clicks) as total_clicks,
+    ROUND(SUM(clicks) / NULLIF(SUM(views), 0) * 100, 2) as ctr_percentage
+FROM \`project.schema.channel_metrics\`
+WHERE DATE(date) >= DATE_SUB(CURRENT_DATE(), INTERVAL 7 DAY)
+GROUP BY channel_name
+ORDER BY total_views DESC`,
+                context: "Marketing channel analytics"
+            },
+            {
+                input: "User growth trend by month",
+                output: `SELECT 
+    DATE_TRUNC(created_at, MONTH) as month,
+    COUNT(*) as new_users,
+    SUM(COUNT(*)) OVER (ORDER BY DATE_TRUNC(created_at, MONTH)) as cumulative_users
+FROM \`project.schema.users\`
+GROUP BY month
+ORDER BY month DESC`,
+                context: "User registration tracking"
+            },
+        ];
+    }
+
+    async selectSourcesWithAI(question: string, connections: Connection[]): Promise<string[]> {
+        const sourceDescriptions = connections.map(conn =>
+            JSON.stringify({
+                serviceName: conn.serviceName,
+                schemaName: conn.schemaName,
+            })
+        ).join('\n');
+
+        const prompt = PromptTemplate.fromTemplate(`You are an expert data routing agent. Select the most relevant data sources to answer a user's question.
+
+USER QUESTION:
+"{question}"
+
+AVAILABLE DATA SOURCES:
+{sources}
+
+SELECTION CRITERIA:
+1. Analyze the user's question to identify key entities and metrics
+2. Match the intent with service names and descriptions
+3. If the question implies aggregation across multiple accounts (e.g., "all channels", "every account"), select ALL matching sources
+4. For specific queries, select only the most relevant source
+
+OUTPUT: Return ONLY a JSON array of "schemaName" values. Example: ["schema1", "schema2"]
+
+JSON Response:`);
+
+        try {
+            const chain = prompt.pipe(this.fastModel).pipe(this.outputParser);
+            const result = await chain.invoke({
+                question,
+                sources: sourceDescriptions,
+            });
+
+            const schemas = this.parseSchemaSelection(result);
+            const validSchemas = schemas.filter(schema =>
+                connections.some(c => c.schemaName === schema)
+            );
+
+            console.log("[LangChain] Source selection", {
+                question: question.slice(0, 80),
+                selected: validSchemas,
+            });
+
+            return validSchemas;
+        } catch (error) {
+            console.error("[LangChain] Source selection failed:", error);
+            // Fallback: return all connections
+            return connections.map(c => c.schemaName);
+        }
+    }
+
+    async generateSQL(
+        question: string,
+        schemas: TableSchema[],
+        projectId: string,
+        schemaName: string,
+        useComplexModel = false
+    ): Promise<string> {
+        const schemaDescription = schemas
+            .map(table =>
+                `Table: ${table.tableName}\nColumns:\n${table.columns
+                    .map(col => `  - ${col.columnName}: ${col.dataType}`)
+                    .join('\n')}`
+            )
+            .join('\n\n');
+
+        // Create few-shot prompt template
+        const examplePrompt = PromptTemplate.fromTemplate(
+            "Question: {input}\nSQL:\n{output}"
+        );
+
+        const fewShotPrompt = new FewShotPromptTemplate({
+            examples: this.examples.slice(0, 3).map(ex => ({
+                input: ex.input,
+                output: ex.output,
+            })),
+            examplePrompt,
+            prefix: `You are a Google BigQuery expert. Generate a single, valid SQL query based on these principles:
+
+**CRITICAL RULES:**
+1. ALL table names MUST be fully qualified: \`${projectId}.${schemaName}.table_name\`
+2. Use backticks around all table references
+3. For string comparisons, use: LOWER(column) LIKE '%value%'
+4. Prefer aggregations and analytics over raw data dumps
+5. Always consider date filters for time-series data
+6. Use proper JOIN syntax when combining tables
+
+**EXAMPLES:**`,
+            suffix: `
+
+**AVAILABLE TABLES:**
+{schema}
+
+**USER QUESTION:** "{question}"
+
+**TASK:** Generate ONLY the SQL query. No explanations, no markdown, just the query.
+
+SQL:`,
+            inputVariables: ["question", "schema"],
+        });
+
+        // Determine which model to use based on query complexity
+        const model = this.determineModel(question, useComplexModel);
+
+        try {
+            // Try primary model with few-shot learning
+            const modelName = model === this.primaryModel ? "gemini-2.5-pro" : "gemini-flash-latest";
+            console.log(`[LangChain] Generating SQL with ${modelName}`, {
+                schemaName,
+                questionPreview: question.slice(0, 60),
+            });
+
+            const chain = fewShotPrompt.pipe(model).pipe(this.outputParser);
+            const result = await chain.invoke({
+                question,
+                schema: schemaDescription,
+            });
+
+            const cleanSQL = this.extractSQL(result);
+            console.log(`[LangChain] SQL generated successfully with ${modelName}`);
+            return cleanSQL;
+
+        } catch (error) {
+            console.error(`[LangChain] Primary model failed:`, error);
+
+            // Fallback to simpler model
+            if (model === this.primaryModel) {
+                console.log("[LangChain] Attempting fallback to fast model");
+                try {
+                    const chain = fewShotPrompt.pipe(this.fallbackModel).pipe(this.outputParser);
+                    const result = await chain.invoke({
+                        question,
+                        schema: schemaDescription,
+                    });
+
+                    const cleanSQL = this.extractSQL(result);
+                    console.log("[LangChain] SQL generated successfully with fallback model");
+                    return cleanSQL;
+                } catch (fallbackError) {
+                    console.error("[LangChain] Fallback model also failed:", fallbackError);
+                    throw new LLMError("Both primary and fallback models failed to generate SQL");
+                }
+            }
+
+            throw new LLMError(`SQL generation failed: ${(error as Error).message}`);
+        }
+    }
+
+    private determineModel(question: string, forceComplex: boolean): ChatGoogleGenerativeAI {
+        if (forceComplex) {
+            return this.primaryModel;
+        }
+
+        // Use complex model for sophisticated queries
+        const complexIndicators = [
+            /\b(compare|trend|growth|correlation|analyze|forecast)\b/i,
+            /\b(year over year|yoy|month over month|mom)\b/i,
+            /\b(breakdown|distribution|segment|cohort)\b/i,
+            /\b(funnel|conversion|retention)\b/i,
+            /\b(top \d+|bottom \d+|rank)\b/i,
+        ];
+
+        const isComplex = complexIndicators.some(pattern => pattern.test(question));
+
+        return isComplex ? this.primaryModel : this.fallbackModel;
+    }
+
+    private extractSQL(rawOutput: string): string {
+        // Remove markdown code blocks
+        let sql = rawOutput.trim();
+
+        // Remove ```sql and ``` markers
+        sql = sql.replace(/^```sql\s*/i, '').replace(/\s*```$/, '');
+
+        // Remove any leading/trailing whitespace
+        sql = sql.trim();
+
+        // Remove any explanatory text before or after the query
+        // Keep only the SQL query part (SELECT, WITH, etc.)
+        const sqlPattern = /(WITH\s+[\s\S]+|SELECT\s+[\s\S]+)/i;
+        const sqlMatch = sqlPattern.exec(sql);
+        if (sqlMatch?.[0]) {
+            sql = sqlMatch[0].trim();
+        }
+
+        return sql;
+    }
+
+    private parseSchemaSelection(rawResponse: string): string[] {
+        const cleaned = rawResponse.trim();
+        const fenceMatch = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(cleaned);
+        const candidate = fenceMatch ? fenceMatch[1]?.trim() ?? "" : cleaned;
+        const jsonSlice = this.extractJsonArray(candidate);
+
+        if (!jsonSlice) {
+            throw new SyntaxError("Model response did not contain a valid JSON array.");
+        }
+
+        const parsed = JSON.parse(jsonSlice);
+        if (!Array.isArray(parsed)) {
+            throw new SyntaxError("Model response JSON is not an array.");
+        }
+
+        const strings = parsed
+            .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+            .map(item => item.trim());
+
+        return Array.from(new Set(strings));
+    }
+
+    private extractJsonArray(text: string): string | null {
+        const trimmed = text.trim();
+
+        // Try direct parsing
+        try {
+            const parsed = JSON.parse(trimmed);
+            return Array.isArray(parsed) ? trimmed : null;
+        } catch {
+            // Continue to extraction
+        }
+
+        // Extract array from text
+        const firstBracket = trimmed.indexOf('[');
+        const lastBracket = trimmed.lastIndexOf(']');
+
+        if (firstBracket !== -1 && lastBracket !== -1 && lastBracket > firstBracket) {
+            const slice = trimmed.slice(firstBracket, lastBracket + 1);
+            try {
+                const parsed = JSON.parse(slice);
+                return Array.isArray(parsed) ? slice : null;
+            } catch {
+                return null;
+            }
+        }
+
+        return null;
+    }
+}
+
+// Global SQL generator instance
+const sqlGenerator = new ReliableSQLGenerator();
+
+// =================================================================================
+// QUERY RESULT VALIDATION SYSTEM
+// =================================================================================
+
+interface HistoricalStats {
+    avgRowCount: number;
+    typicalRanges: Map<string, [number, number]>;
+    lastUpdated: number;
+}
+
+interface ResultValidationResult {
+    isValid: boolean;
+    warnings: string[];
+    severity: 'low' | 'medium' | 'high';
+    recommendations: string[];
+}
+
+class QueryResultValidator {
+    private readonly MAX_SAFE_RESULTS = 100000;
+    private readonly MIN_EXPECTED_RESULTS = 0;
+    private readonly ANOMALY_MULTIPLIER = 10;
+    private readonly RANGE_DEVIATION_THRESHOLD = 2;
+
+    // Cache for historical statistics per schema/query pattern
+    private statsCache = new Map<string, HistoricalStats>();
+
+    validateResults(
+        results: Record<string, unknown>[],
+        context: {
+            question: string;
+            schemaName: string;
+            historicalStats?: HistoricalStats;
+        }
+    ): ResultValidationResult {
+        const warnings: string[] = [];
+        const recommendations: string[] = [];
+        let severity: 'low' | 'medium' | 'high' = 'low';
+
+        // 1. Basic Size Validation
+        const sizeValidation = this.validateResultSize(results);
+        warnings.push(...sizeValidation.warnings);
+        if (sizeValidation.severity === 'high') {
+            severity = 'high';
+        }
+
+        // 2. Data Quality Checks
+        const qualityValidation = this.validateDataQuality(results);
+        warnings.push(...qualityValidation.warnings);
+        recommendations.push(...qualityValidation.recommendations);
+
+        // 3. Schema Consistency
+        const schemaValidation = this.validateSchemaConsistency(results);
+        warnings.push(...schemaValidation.warnings);
+
+        // 4. Historical Comparison (if available)
+        if (context.historicalStats) {
+            const historicalValidation = this.validateAgainstHistory(
+                results,
+                context.historicalStats
+            );
+            warnings.push(...historicalValidation.warnings);
+            recommendations.push(...historicalValidation.recommendations);
+            if (historicalValidation.severity === 'high') {
+                severity = 'high';
+            } else if (historicalValidation.severity === 'medium' && severity === 'low') {
+                severity = 'medium';
+            }
+        }
+
+        // 5. Statistical Anomalies
+        const anomalyValidation = this.detectStatisticalAnomalies(results);
+        warnings.push(...anomalyValidation.warnings);
+
+        // 6. Context-Based Validation
+        const contextValidation = this.validateContextRelevance(results, context.question);
+        warnings.push(...contextValidation.warnings);
+
+        // Update historical stats for future validations
+        if (warnings.length === 0 || severity === 'low') {
+            this.updateHistoricalStats(context.schemaName, results);
+        }
+
+        return {
+            isValid: warnings.length === 0,
+            warnings: Array.from(new Set(warnings)), // Remove duplicates
+            severity,
+            recommendations: Array.from(new Set(recommendations)),
+        };
+    }
+
+    private validateResultSize(
+        results: Record<string, unknown>[]
+    ): { warnings: string[]; severity: 'low' | 'medium' | 'high' } {
+        const warnings: string[] = [];
+        let severity: 'low' | 'medium' | 'high' = 'low';
+
+        if (results.length === 0) {
+            warnings.push("Query returned no results. The data may not exist or filters may be too restrictive.");
+            severity = 'medium';
+        } else if (results.length > this.MAX_SAFE_RESULTS) {
+            warnings.push(
+                `Result set is very large (${results.length.toLocaleString()} rows). ` +
+                `This may indicate a missing LIMIT clause or overly broad query.`
+            );
+            severity = 'high';
+        } else if (results.length === 1) {
+            warnings.push("Query returned exactly 1 row. Verify this is the expected result.");
+            severity = 'low';
+        } else if (results.length > 50000) {
+            warnings.push(
+                `Large result set (${results.length.toLocaleString()} rows). ` +
+                `Consider adding filters or pagination.`
+            );
+            severity = 'medium';
+        }
+
+        return { warnings, severity };
+    }
+
+    private validateDataQuality(
+        results: Record<string, unknown>[]
+    ): { warnings: string[]; recommendations: string[] } {
+        const warnings: string[] = [];
+        const recommendations: string[] = [];
+
+        if (results.length === 0) {
+            return { warnings, recommendations };
+        }
+
+        // Analyze first row for field types
+        const sampleRow = results[0]!;
+        const fields = Object.keys(sampleRow);
+
+        // Check for null-heavy columns
+        const nullCounts = new Map<string, number>();
+        for (const field of fields) {
+            let nullCount = 0;
+            for (const row of results) {
+                if (row[field] === null || row[field] === undefined) {
+                    nullCount++;
+                }
+            }
+            nullCounts.set(field, nullCount);
+
+            const nullPercentage = (nullCount / results.length) * 100;
+            if (nullPercentage > 50) {
+                warnings.push(
+                    `Field '${field}' has ${nullPercentage.toFixed(1)}% null values. ` +
+                    `This may indicate data quality issues.`
+                );
+                recommendations.push(`Consider filtering out null values for '${field}' or investigating data source.`);
+            }
+        }
+
+        // Check for duplicate rows
+        const uniqueRows = new Set(results.map(row => JSON.stringify(row)));
+        if (uniqueRows.size < results.length) {
+            const duplicateCount = results.length - uniqueRows.size;
+            warnings.push(
+                `Found ${duplicateCount} duplicate rows (${((duplicateCount / results.length) * 100).toFixed(1)}%). ` +
+                `Consider using DISTINCT or GROUP BY.`
+            );
+        }
+
+        // Check for suspiciously uniform data
+        if (results.length > 10) {
+            for (const field of fields) {
+                const uniqueValues = new Set(results.map(r => r[field]));
+                if (uniqueValues.size === 1 && results.length > 100) {
+                    warnings.push(
+                        `Field '${field}' has the same value across all rows. ` +
+                        `This may not provide useful insights.`
+                    );
+                }
+            }
+        }
+
+        return { warnings, recommendations };
+    }
+
+    private validateSchemaConsistency(
+        results: Record<string, unknown>[]
+    ): { warnings: string[] } {
+        const warnings: string[] = [];
+
+        if (results.length === 0) {
+            return { warnings };
+        }
+
+        // Check schema consistency across rows
+        const firstRowKeys = new Set(Object.keys(results[0]!));
+        const inconsistentRows: number[] = [];
+
+        for (let i = 1; i < Math.min(results.length, 1000); i++) {
+            const currentKeys = new Set(Object.keys(results[i]!));
+            if (firstRowKeys.size !== currentKeys.size ||
+                ![...firstRowKeys].every(key => currentKeys.has(key))) {
+                inconsistentRows.push(i);
+            }
+        }
+
+        if (inconsistentRows.length > 0) {
+            warnings.push(
+                `Detected ${inconsistentRows.length} rows with inconsistent schema. ` +
+                `This may indicate data issues or complex query logic.`
+            );
+        }
+
+        return { warnings };
+    }
+
+    private validateAgainstHistory(
+        results: Record<string, unknown>[],
+        historicalStats: HistoricalStats
+    ): { warnings: string[]; recommendations: string[]; severity: 'low' | 'medium' | 'high' } {
+        const warnings: string[] = [];
+        const recommendations: string[] = [];
+        let severity: 'low' | 'medium' | 'high' = 'low';
+
+        // Compare row count with historical average
+        const rowCountRatio = results.length / historicalStats.avgRowCount;
+
+        if (rowCountRatio > this.ANOMALY_MULTIPLIER) {
+            warnings.push(
+                `Result count (${results.length.toLocaleString()}) is ${rowCountRatio.toFixed(1)}x ` +
+                `higher than historical average (${historicalStats.avgRowCount.toLocaleString()}). ` +
+                `This is a significant anomaly.`
+            );
+            severity = 'high';
+            recommendations.push("Review query filters and date ranges for potential issues.");
+        } else if (rowCountRatio > 3) {
+            warnings.push(
+                `Result count is ${rowCountRatio.toFixed(1)}x higher than typical. ` +
+                `Verify this is expected.`
+            );
+            severity = 'medium';
+        } else if (rowCountRatio < 0.1 && results.length > 0) {
+            warnings.push(
+                `Result count is significantly lower than typical ` +
+                `(${results.length} vs avg ${historicalStats.avgRowCount.toLocaleString()}). ` +
+                `Data may be incomplete.`
+            );
+            severity = 'medium';
+            recommendations.push("Check if data source has recent data or if filters are too restrictive.");
+        }
+
+        // Validate numeric fields against typical ranges
+        if (results.length > 0 && historicalStats.typicalRanges.size > 0) {
+            for (const [field, [historicalMin, historicalMax]] of historicalStats.typicalRanges) {
+                const values = results
+                    .map(r => r[field])
+                    .filter((v): v is number => typeof v === 'number' && !isNaN(v));
+
+                if (values.length === 0) continue;
+
+                const currentMax = Math.max(...values);
+                const currentMin = Math.min(...values);
+
+                if (currentMax > historicalMax * this.RANGE_DEVIATION_THRESHOLD) {
+                    warnings.push(
+                        `Field '${field}' max value (${currentMax.toLocaleString()}) exceeds ` +
+                        `typical range (${historicalMax.toLocaleString()}) by ${((currentMax / historicalMax - 1) * 100).toFixed(0)}%.`
+                    );
+                    recommendations.push(`Investigate outliers in '${field}' field.`);
+                }
+
+                if (currentMin < historicalMin * 0.5 && historicalMin > 0) {
+                    warnings.push(
+                        `Field '${field}' min value (${currentMin.toLocaleString()}) is significantly ` +
+                        `lower than typical minimum (${historicalMin.toLocaleString()}).`
+                    );
+                }
+            }
+        }
+
+        return { warnings, recommendations, severity };
+    }
+
+    private detectStatisticalAnomalies(
+        results: Record<string, unknown>[]
+    ): { warnings: string[] } {
+        const warnings: string[] = [];
+
+        if (results.length < 10) {
+            return { warnings }; // Not enough data for statistical analysis
+        }
+
+        const sampleRow = results[0];
+        if (!sampleRow) return { warnings };
+
+        // Analyze numeric fields for outliers
+        for (const field of Object.keys(sampleRow)) {
+            const values = results
+                .map(r => r[field])
+                .filter((v): v is number => typeof v === 'number' && !isNaN(v));
+
+            if (values.length < 10) continue;
+
+            // Calculate statistics
+            const mean = values.reduce((a, b) => a + b, 0) / values.length;
+            const variance = values.reduce((sum, val) => sum + Math.pow(val - mean, 2), 0) / values.length;
+            const stdDev = Math.sqrt(variance);
+
+            // Detect outliers (values beyond 3 standard deviations)
+            const outliers = values.filter(v => Math.abs(v - mean) > 3 * stdDev);
+
+            if (outliers.length > 0) {
+                const outlierPercentage = (outliers.length / values.length) * 100;
+                if (outlierPercentage > 5) {
+                    warnings.push(
+                        `Field '${field}' has ${outliers.length} outliers (${outlierPercentage.toFixed(1)}%). ` +
+                        `Mean: ${mean.toFixed(2)}, Std Dev: ${stdDev.toFixed(2)}.`
+                    );
+                }
+            }
+
+            // Check for suspicious patterns (all zeros, all same value)
+            const uniqueValues = new Set(values);
+            if (uniqueValues.size === 1 && values.length > 50) {
+                warnings.push(
+                    `Field '${field}' has uniform values (${values[0]}). ` +
+                    `This may indicate a data issue or constant field.`
+                );
+            }
+        }
+
+        return { warnings };
+    }
+
+    private validateContextRelevance(
+        results: Record<string, unknown>[],
+        question: string
+    ): { warnings: string[] } {
+        const warnings: string[] = [];
+
+        if (results.length === 0) {
+            return { warnings };
+        }
+
+        // Check if result columns seem relevant to the question
+        const questionLower = question.toLowerCase();
+        const resultFields = Object.keys(results[0]!);
+
+        // Look for temporal fields if question mentions time
+        const temporalKeywords = ['trend', 'over time', 'daily', 'monthly', 'yearly', 'growth', 'change'];
+        const hasTemporalIntent = temporalKeywords.some(kw => questionLower.includes(kw));
+
+        if (hasTemporalIntent) {
+            const hasDateField = resultFields.some(field =>
+                field.toLowerCase().includes('date') ||
+                field.toLowerCase().includes('time') ||
+                field.toLowerCase().includes('month') ||
+                field.toLowerCase().includes('year')
+            );
+
+            if (!hasDateField) {
+                warnings.push(
+                    "Question asks about trends/time-series, but results don't contain obvious date fields. " +
+                    "Results may not properly answer the question."
+                );
+            }
+        }
+
+        // Check for aggregation keywords
+        const aggregationKeywords = ['total', 'sum', 'count', 'average', 'avg', 'max', 'min'];
+        const hasAggregationIntent = aggregationKeywords.some(kw => questionLower.includes(kw));
+
+        if (hasAggregationIntent && results.length > 1000) {
+            warnings.push(
+                "Question asks for aggregated data, but query returned many rows. " +
+                "Consider using GROUP BY or aggregation functions."
+            );
+        }
+
+        return { warnings };
+    }
+
+    private updateHistoricalStats(
+        schemaName: string,
+        results: Record<string, unknown>[]
+    ): void {
+        if (results.length === 0) return;
+
+        const existingStats = this.statsCache.get(schemaName);
+
+        // Calculate typical ranges for numeric fields
+        const typicalRanges = new Map<string, [number, number]>();
+        const sampleRow = results[0]!;
+
+        for (const field of Object.keys(sampleRow)) {
+            const values = results
+                .map(r => r[field])
+                .filter((v): v is number => typeof v === 'number' && !isNaN(v));
+
+            if (values.length > 0) {
+                const min = Math.min(...values);
+                const max = Math.max(...values);
+                typicalRanges.set(field, [min, max]);
+            }
+        }
+
+        // Update or create historical stats
+        const newStats: HistoricalStats = {
+            avgRowCount: existingStats
+                ? (existingStats.avgRowCount * 0.7 + results.length * 0.3) // Exponential moving average
+                : results.length,
+            typicalRanges,
+            lastUpdated: Date.now(),
+        };
+
+        this.statsCache.set(schemaName, newStats);
+    }
+
+    getHistoricalStats(schemaName: string): HistoricalStats | undefined {
+        const stats = this.statsCache.get(schemaName);
+
+        // Return stats only if they're not too old (7 days)
+        if (stats && Date.now() - stats.lastUpdated < 7 * 24 * 60 * 60 * 1000) {
+            return stats;
+        }
+
+        return undefined;
+    }
+
+    clearHistoricalStats(schemaName?: string): void {
+        if (schemaName) {
+            this.statsCache.delete(schemaName);
+        } else {
+            this.statsCache.clear();
+        }
+    }
+}
+
+// Global validator instance
+const resultValidator = new QueryResultValidator();
+
+// =================================================================================
+// QUERY PLAN ANALYSIS SYSTEM
+// =================================================================================
+
+interface QueryPlanResult {
+    estimatedBytes: number;
+    estimatedCost: number;
+    shouldExecute: boolean;
+    warnings: string[];
+    costPerGB?: number;
+    analysis?: {
+        processedGB: number;
+        billedGB: number;
+        isFullTableScan: boolean;
+        cachingEnabled: boolean;
+    };
+}
+
+class QueryPlanAnalyzer {
+    private readonly COST_PER_TB = 5; // BigQuery pricing: $5 per TB
+    private readonly MAX_BYTES_THRESHOLD = 100 * 1024 * 1024 * 1024; // 100 GB
+    private readonly WARNING_BYTES_THRESHOLD = 10 * 1024 * 1024 * 1024; // 10 GB
+    private readonly GB = 1024 * 1024 * 1024;
+
+    async analyzeQueryPlan(
+        bigquery: BigQuery,
+        sql: string
+    ): Promise<QueryPlanResult> {
+        try {
+            console.log('[QueryPlanAnalyzer] Analyzing query plan...');
+
+            // Get query plan without executing (dry run)
+            const [job] = await bigquery.createQueryJob({
+                query: sql,
+                dryRun: true, // Don't execute, just analyze
+            });
+
+            const stats = job.metadata?.statistics?.query;
+
+            if (!stats) {
+                console.warn('[QueryPlanAnalyzer] No statistics available from dry run');
+                return {
+                    estimatedBytes: 0,
+                    estimatedCost: 0,
+                    shouldExecute: true,
+                    warnings: ['Unable to analyze query plan - proceeding with caution'],
+                };
+            }
+
+            const estimatedBytes = parseInt(stats.totalBytesProcessed ?? '0');
+            const billedBytes = parseInt(stats.totalBytesBilled ?? stats.totalBytesProcessed ?? '0');
+            const estimatedCost = this.calculateCost(estimatedBytes);
+            const warnings: string[] = [];
+
+            // Calculate GB for readability
+            const processedGB = estimatedBytes / this.GB;
+            const billedGB = billedBytes / this.GB;
+
+            // Check for expensive queries
+            if (estimatedBytes > this.WARNING_BYTES_THRESHOLD) {
+                warnings.push(
+                    `Query will process ${processedGB.toFixed(2)} GB of data ` +
+                    `(estimated cost: $${estimatedCost.toFixed(4)})`
+                );
+            }
+
+            // Check for very expensive queries
+            if (estimatedBytes > this.MAX_BYTES_THRESHOLD) {
+                warnings.push(
+                    `⚠️ Query exceeds recommended threshold of 100 GB. ` +
+                    `Consider adding filters or breaking into smaller queries.`
+                );
+            }
+
+            // Check for full table scans
+            const isFullTableScan = estimatedBytes === billedBytes && estimatedBytes > 0;
+            if (isFullTableScan && processedGB > 1) {
+                warnings.push(
+                    'Query may be performing a full table scan. ' +
+                    'Consider adding WHERE clauses or using partitioned/clustered tables.'
+                );
+            }
+
+            // Check if result caching is enabled
+            const cachingEnabled = stats.cacheHit === true;
+            if (cachingEnabled) {
+                warnings.push('✅ Query results may be served from cache (no cost)');
+            }
+
+            // Determine if query should execute
+            const shouldExecute = estimatedBytes < this.MAX_BYTES_THRESHOLD;
+
+            console.log('[QueryPlanAnalyzer] Analysis complete:', {
+                processedGB: processedGB.toFixed(2),
+                billedGB: billedGB.toFixed(2),
+                estimatedCost: `$${estimatedCost.toFixed(4)}`,
+                shouldExecute,
+                warningCount: warnings.length,
+            });
+
+            return {
+                estimatedBytes,
+                estimatedCost,
+                shouldExecute,
+                warnings,
+                costPerGB: this.COST_PER_TB / 1024, // Cost per GB
+                analysis: {
+                    processedGB,
+                    billedGB,
+                    isFullTableScan,
+                    cachingEnabled,
+                },
+            };
+        } catch (error) {
+            console.error('[QueryPlanAnalyzer] Query plan analysis failed:', error);
+            return {
+                estimatedBytes: 0,
+                estimatedCost: 0,
+                shouldExecute: false,
+                warnings: [`Query plan analysis failed: ${(error as Error).message}`],
+            };
+        }
+    }
+
+    private calculateCost(bytes: number): number {
+        // BigQuery pricing: $5 per TB
+        const TB = 1024 * 1024 * 1024 * 1024;
+        return (bytes / TB) * this.COST_PER_TB;
+    }
+
+    /**
+     * Analyze multiple queries and return aggregated costs
+     */
+    async analyzeMultipleQueries(
+        bigquery: BigQuery,
+        queries: { source: string; query: string }[]
+    ): Promise<{
+        totalEstimatedCost: number;
+        totalEstimatedBytes: number;
+        shouldExecuteAll: boolean;
+        queryAnalysis: Array<{
+            source: string;
+            result: QueryPlanResult;
+        }>;
+    }> {
+        console.log(`[QueryPlanAnalyzer] Analyzing ${queries.length} queries...`);
+
+        const analysisResults = await Promise.all(
+            queries.map(async ({ source, query }) => ({
+                source,
+                result: await this.analyzeQueryPlan(bigquery, query),
+            }))
+        );
+
+        const totalEstimatedBytes = analysisResults.reduce(
+            (sum, { result }) => sum + result.estimatedBytes,
+            0
+        );
+
+        const totalEstimatedCost = analysisResults.reduce(
+            (sum, { result }) => sum + result.estimatedCost,
+            0
+        );
+
+        const shouldExecuteAll = analysisResults.every(({ result }) => result.shouldExecute);
+
+        console.log('[QueryPlanAnalyzer] Multi-query analysis complete:', {
+            totalQueries: queries.length,
+            totalCost: `$${totalEstimatedCost.toFixed(4)}`,
+            totalGB: (totalEstimatedBytes / this.GB).toFixed(2),
+            shouldExecuteAll,
+        });
+
+        return {
+            totalEstimatedCost,
+            totalEstimatedBytes,
+            shouldExecuteAll,
+            queryAnalysis: analysisResults,
+        };
+    }
+
+    /**
+     * Get cost estimate summary for logging/display
+     */
+    formatCostSummary(result: QueryPlanResult): string {
+        if (!result.analysis) {
+            return `Cost: $${result.estimatedCost.toFixed(4)}`;
+        }
+
+        const { processedGB, billedGB, isFullTableScan, cachingEnabled } = result.analysis;
+
+        let summary = `Processing ${processedGB.toFixed(2)} GB (billed: ${billedGB.toFixed(2)} GB) `;
+        summary += `→ $${result.estimatedCost.toFixed(4)}`;
+
+        if (cachingEnabled) {
+            summary += ' (cached, no cost)';
+        }
+
+        if (isFullTableScan) {
+            summary += ' ⚠️ Full table scan';
+        }
+
+        return summary;
+    }
+}
+
+// Global analyzer instance
+const queryPlanAnalyzer = new QueryPlanAnalyzer();
+
+// =================================================================================
+// HELPER FUNCTIONS
+// =================================================================================
 
 function enforceDayIntervals(sql: string): string {
     const conversions = [
@@ -262,7 +1579,6 @@ function refineAggregatedResults(
 // =================================================================================
 
 async function getUserConnections(db: any, userId: string) {
-    // ... (no changes in this function)
     const userConnections = await db.query.connections.findMany({ where: eq(connections.userId, userId) });
     if (userConnections.length === 0) {
         throw new ValidationError("No data connections found. Please connect a data source first.");
@@ -274,33 +1590,49 @@ async function getUserConnections(db: any, userId: string) {
 }
 
 async function selectSourcesWithAI(genAI: GoogleGenerativeAI, userQuestion: string, userConnections: Connection[]): Promise<string[]> {
-    // ... (no changes in this function)
-    const sourceDescriptions = userConnections.map(conn => `{"serviceName": "${conn.serviceName}", "schemaName": "${conn.schemaName}"}`).join('\n');
-    const prompt = `You are an expert data analyst. Given a user's question and their available data connections, select the most relevant data sources. Your response MUST be a JSON array containing the "schemaName" values of ALL relevant sources.
-
-USER QUESTION: "${userQuestion}"
-AVAILABLE DATA SOURCES:
-${sourceDescriptions}
-INSTRUCTIONS:
-1. Analyze the user's question to understand what data is needed.
-2. If the question asks about "all accounts" for a specific service (e.g., "all youtube accounts"), you MUST select ALL sources where the "serviceName" matches that service.
-3. Return ONLY a valid JSON array of schema names, like: ["youtube_dataset_1", "youtube_dataset_2"].
-4. If no sources seem relevant, return an empty array: [].`;
+    // Use LangChain for improved source selection
     try {
-        const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
-        const result = await model.generateContent(prompt);
-        const responseText = result.response.text();
-        const parsedSchemas = parseSchemaSelection(responseText);
-        const userSchemaNames = new Set(userConnections.map(c => c.schemaName));
-        return parsedSchemas.filter(schema => userSchemaNames.has(schema));
+        return await sqlGenerator.selectSourcesWithAI(userQuestion, userConnections);
     } catch (error) {
-        console.error("AI source selection failed:", error);
-        throw new LLMError("The AI failed to identify the correct data sources for your question.");
+        console.error("[LangChain] Source selection error, using fallback:", error);
+        // Fallback to original implementation
+        const sourceDescriptions = userConnections.map(conn =>
+            JSON.stringify({
+                serviceName: conn.serviceName,
+                schemaName: conn.schemaName,
+            })
+        ).join('\n');
+
+        const prompt = `You are an expert data routing agent. Your task is to select the most relevant data sources to answer a user's question based on their available connections. Your response must be a valid JSON array of "schemaName" values.
+
+USER QUESTION:
+"${userQuestion}"
+
+AVAILABLE DATA SOURCES (with descriptions):
+${sourceDescriptions}
+
+SELECTION CRITERIA:
+1.  **Analyze Intent:** Carefully analyze the user's question to identify key entities, metrics, and any specified services (e.g., "YouTube," "AdWords," "Stripe").
+2.  **Match Context:** Compare the user's intent with the "serviceName" and "description" of each available data source.
+3.  **Generalization Rule:** If the user asks a question that implies aggregation across multiple accounts of the same service (e.g., "total views across all my channels," "compare performance of every account"), you MUST select all sources where the "serviceName" matches the requested service.
+4.  **Output Format:** Your final output must be ONLY a valid JSON array containing the "schemaName" strings of the selected sources. If no source is relevant, return an empty array: [].
+
+JSON Response:`;
+        try {
+            const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
+            const result = await model.generateContent(prompt);
+            const responseText = result.response.text();
+            const parsedSchemas = parseSchemaSelection(responseText);
+            const userSchemaNames = new Set(userConnections.map(c => c.schemaName));
+            return parsedSchemas.filter(schema => userSchemaNames.has(schema));
+        } catch (error) {
+            console.error("AI source selection fallback also failed:", error);
+            throw new LLMError("The AI failed to identify the correct data sources for your question.");
+        }
     }
 }
 
 function parseSchemaSelection(rawResponse: string): string[] {
-    // ... (no changes in this function)
     const cleaned = rawResponse.trim();
     const fenceMatch = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(cleaned);
     const candidate = fenceMatch ? fenceMatch[1]?.trim() ?? "" : cleaned;
@@ -313,7 +1645,6 @@ function parseSchemaSelection(rawResponse: string): string[] {
 }
 
 function extractJsonArray(text: string): string | null {
-    // ... (no changes in this function)
     const trimmed = text.trim();
     const directAttempt = tryParseJsonArray(trimmed);
     if (directAttempt) return directAttempt;
@@ -328,7 +1659,6 @@ function extractJsonArray(text: string): string | null {
 }
 
 function tryParseJsonArray(candidate: string): string | null {
-    // ... (no changes in this function)
     try {
         const parsed = JSON.parse(candidate);
         return Array.isArray(parsed) ? candidate : null;
@@ -338,7 +1668,6 @@ function tryParseJsonArray(candidate: string): string | null {
 }
 
 async function assessDataVolume(bigquery: BigQuery, schemas: string[], projectId: string): Promise<string[]> {
-    // ... (no changes in this function)
     const assessmentPromises = schemas.map(async (schemaName) => {
         try {
             const query = `SELECT COUNT(*) as table_count FROM \`${projectId}.${schemaName}.INFORMATION_SCHEMA.TABLES\` WHERE table_type = 'BASE TABLE'`;
@@ -353,7 +1682,6 @@ async function assessDataVolume(bigquery: BigQuery, schemas: string[], projectId
 }
 
 async function discoverAndCacheSchemas(bigquery: BigQuery, schemas: string[], projectId: string) {
-    // ... (no changes in this function)
     const uncachedSchemas = schemas.filter(s => !schemaCache.has(s) || (Date.now() - schemaCache.get(s)!.timestamp) > SCHEMA_CACHE_TTL);
     if (uncachedSchemas.length > 0) {
         const schemaPromises = uncachedSchemas.map(async (schemaName) => {
@@ -367,36 +1695,48 @@ async function discoverAndCacheSchemas(bigquery: BigQuery, schemas: string[], pr
 
 async function generateSQL(genAI: GoogleGenerativeAI, question: string, sourceSchemas: { source: string; schemas: TableSchema[] }[], projectId: string) {
     const sqlPromises = sourceSchemas.map(async ({ source: schemaName, schemas }) => {
-        const schemaDescription = schemas.map(table => `Table: ${table.tableName}\nColumns:\n${table.columns.map(col => `  - ${col.columnName}: ${col.dataType}`).join('\n')}`).join('\n\n');
-
-        // [MODIFIED] The prompt has been updated for smarter time filtering.
-        const prompt = `You are a SQL expert. Given the following BigQuery table schemas in the dataset "${schemaName}", generate a valid BigQuery SQL query that answers the user's question.
-
-RULES:
-1.  Use proper BigQuery syntax with backticks: \`${projectId}.${schemaName}.table_name\`.
-2.  Return ONLY the SQL query, with no explanations or markdown.
-3.  Limit results to 1000 unless specified otherwise.
-4.  For text matching, use flexible, case-insensitive comparisons like LOWER(column) LIKE LOWER('%value%').
-5.  If the user asks a general performance or trend question (e.g., "how are things doing?") and does NOT specify a time period, apply a default filter for the last 7 days on a relevant date/timestamp column.
-6.  CRITICAL: Do NOT apply the default 7-day filter if the user's question explicitly asks for a "total", "all-time", or "cumulative" metric (e.g., "what is the total views?"). In these cases, you should query all available data unless a time period is specified.
-7.  When using relative intervals (e.g., INTERVAL ...), always express them in days. Never use MONTH, YEAR, QUARTER, or WEEK intervals.
-
-TABLE SCHEMAS:
-${schemaDescription}
-
-USER QUESTION: ${question}
-
-SQL QUERY:`;
         try {
-            const model = genAI.getGenerativeModel({ model: "gemini-flash-latest" });
-            const result = await model.generateContent(prompt);
-            const responseText = result.response.text();
-            const cleanSql = responseText.trim().replace(/^```sql\s*|\s*```$/g, '');
-            const normalizedSql = enforceDayIntervals(cleanSql);
+            // Use LangChain for SQL generation with fallback
+            const rawSql = await sqlGenerator.generateSQL(
+                question,
+                schemas,
+                projectId,
+                schemaName,
+                false // Start with fast model
+            );
+
+            const normalizedSql = enforceDayIntervals(rawSql);
+            // Post-generation enforcement of business logic
             const safeSql = applyDefaultDateFilter(question, normalizedSql);
-            return { source: schemaName, query: safeSql, schemaName };
+            const flexibleSql = applyFlexibleNameFilters(question, safeSql);
+
+            // SECURITY: Validate the generated SQL
+            const allowedTables = schemas.map(t => t.tableName);
+            const validationResult = await sqlValidator.validateSQL(
+                flexibleSql,
+                allowedTables,
+                projectId,
+                schemaName
+            );
+
+            if (!validationResult.isValid) {
+                console.error(`SQL validation failed for ${schemaName}:`, validationResult.errors);
+                throw new SQLValidationError(
+                    `Generated query failed security validation: ${validationResult.errors.join(', ')}`
+                );
+            }
+
+            if (validationResult.warnings.length > 0) {
+                console.warn(`SQL validation warnings for ${schemaName}:`, validationResult.warnings);
+            }
+
+            // Use the sanitized SQL
+            return { source: schemaName, query: validationResult.sanitized, schemaName };
         } catch (error) {
             console.error(`Error generating SQL for ${schemaName}:`, error);
+            if (error instanceof SQLValidationError) {
+                throw error;
+            }
             return null;
         }
     });
@@ -405,7 +1745,42 @@ SQL QUERY:`;
 }
 
 async function executeAndAggregateQueries(bigquery: BigQuery, queries: { source: string; query: string }[]) {
-    // ... (no changes in this function)
+    // Analyze query plans before execution
+    console.log('[Pipeline] Analyzing query plans before execution...');
+    const planAnalysis = await queryPlanAnalyzer.analyzeMultipleQueries(bigquery, queries);
+
+    // Log cost estimates
+    console.log('[Pipeline] Query cost analysis:', {
+        totalCost: `$${planAnalysis.totalEstimatedCost.toFixed(4)}`,
+        totalGB: (planAnalysis.totalEstimatedBytes / (1024 * 1024 * 1024)).toFixed(2),
+        shouldExecuteAll: planAnalysis.shouldExecuteAll,
+    });
+
+    // Check if any queries exceed thresholds
+    if (!planAnalysis.shouldExecuteAll) {
+        const expensiveQueries = planAnalysis.queryAnalysis.filter(q => !q.result.shouldExecute);
+        console.warn('[Pipeline] Some queries exceed cost/size thresholds:', expensiveQueries.map(q => ({
+            source: q.source,
+            warnings: q.result.warnings,
+        })));
+
+        // For now, we'll warn but still execute. In production, you might want to:
+        // 1. Block execution entirely
+        // 2. Require user confirmation
+        // 3. Automatically optimize the query
+    }
+
+    // Log individual query costs
+    for (const { source, result } of planAnalysis.queryAnalysis) {
+        const costSummary = queryPlanAnalyzer.formatCostSummary(result);
+        console.log(`[Pipeline] ${source}: ${costSummary}`);
+
+        if (result.warnings.length > 0) {
+            console.warn(`[Pipeline] ${source} warnings:`, result.warnings);
+        }
+    }
+
+    // Execute queries
     const results = await Promise.all(queries.map(async ({ source, query }) => {
         try {
             const [data] = await bigquery.query({ query });
@@ -426,45 +1801,72 @@ async function executeAndAggregateQueries(bigquery: BigQuery, queries: { source:
             sourceSummary.push({ source: res.source, rowCount: res.data.length, hasError: false });
         }
     }
-    return { combinedData, sourceSummary, totalRows: combinedData.length, failedSources };
+
+    return {
+        combinedData,
+        sourceSummary,
+        totalRows: combinedData.length,
+        failedSources,
+        costAnalysis: {
+            totalEstimatedCost: planAnalysis.totalEstimatedCost,
+            totalEstimatedBytes: planAnalysis.totalEstimatedBytes,
+            totalEstimatedGB: (planAnalysis.totalEstimatedBytes / (1024 * 1024 * 1024)),
+            queryCosts: planAnalysis.queryAnalysis.map(q => ({
+                source: q.source,
+                costUSD: q.result.estimatedCost,
+                processedGB: q.result.analysis?.processedGB ?? 0,
+                warnings: q.result.warnings,
+            })),
+        },
+    };
 }
 
-/**
- * [MODIFIED] The prompt is updated to enforce visualization.
- */
-async function generateStructuredInsights(genAI: GoogleGenerativeAI, question: string, queryResults: Record<string, unknown>[], sourceNames: string, tableSchemas: TableSchema[]) {
+// [ENHANCEMENT] Function signature updated to accept dynamic persona and domain.
+async function generateStructuredInsights(
+    genAI: GoogleGenerativeAI,
+    question: string,
+    queryResults: Record<string, unknown>[],
+    sourceNames: string,
+    tableSchemas: TableSchema[],
+    domain: string,
+    persona: string,
+) {
     const sampleData = JSON.stringify(queryResults.slice(0, 20), null, 2);
     const tableContext = tableSchemas.map(t => t.tableName).join(', ');
-    const domain = "marketing";
 
-    const prompt = `You are a world-class Principal Analyst. Your mission is to transform raw data into a clear, insightful, and visually compelling narrative for a business user. Your SOLE output MUST be a single, valid JSON array of "content blocks" to answer the user's question.
+    // [ENHANCEMENT] The prompt now uses dynamic persona and domain, and provides clearer narrative guidelines.
+    const prompt = `You are ${persona}. Your mission is to transform raw data into a clear, insightful, and visually compelling narrative for a business user. Your SOLE output MUST be a single, valid JSON array of "content blocks" that directly answers the user's question.
 
-CONTEXT:
-- USER'S QUESTION: "${question}"
-- DATA DOMAIN: "${domain}"
-- DATA SUMMARY: (A sample of ${queryResults.length} total rows)
-  ${sampleData}
-- TABLES USED: ${tableContext}
+**Primary Context:**
 
-TASK:
-Construct a JSON array of content blocks to answer the question effectively.
+*   **User's Question:** "${question}"
+*   **Data Domain:** "${domain}"
+*   **Data Summary:** (A sample of ${queryResults.length} total rows from the query)
+    ${sampleData}
 
-AVAILABLE CONTENT BLOCKS (JSON Schema):
-1. Text Block: { "type": "text", "content": "Markdown-enabled text." }
-2. KPI Block: { "type": "kpi", "content": { "title": "Total Clicks", "value": 4520, "change": "+15%", "changeType": "positive" } }
-3. Table Block: { "type": "table", "content": { "title": "Top Campaigns", "headers": ["Name", "Spend"], "rows": [["Summer Sale", 5000]] } }
-4. Chart Block: { "type": "chart", "content": { "title": "Spend Over Time", "chartType": "bar", "data": { "labels": ["Jan"], "datasets": [{"label": "Spend", "data": [1200]}] } } }
+**Narrative Construction Guidelines:**
 
-CONTENT STRATEGY:
-1. Direct Answer First: Start with a 'kpi' or 'text' block that directly answers the user's core question.
-2. Visualize the Evidence: Follow up with a 'chart' or 'table' that provides the data to support your answer.
-3. Conclude with Insight: End with a 'text' block that explains what the data means or suggests a next step.
+1.  **Answer Directly:** Begin with the most direct answer to the question. This is often a Key Performance Indicator (\`kpi\`) for a "what is" question or a concise summary (\`text\`) for a "why" or "how" question.
+2.  **Visualize Evidence:** ALWAYS provide visual proof for your answer using a \`chart\` or a \`table\`. The goal is to show, not just tell.
+    *   Use a \`line\` or \`bar\` chart for time-series data or comparisons.
+    *   Use a \`pie\` or \`doughnut\` chart for proportional data.
+    *   Use a \`table\` for ranked lists or detailed breakdowns.
+3.  **Provide Insight:** Conclude with a brief \`text\` block that explains what the data means in the context of the user's question. You can highlight key takeaways, identify trends, or suggest potential next steps.
+4.  **Be Economical:** Do not create more blocks than necessary. If a single chart and a sentence of text can answer the question, that is preferable to a long, complex response.
 
-CRITICAL RULE: You MUST use at least one \`chart\` or \`table\` block to visualize the data. Do not only return text or KPI blocks. The primary goal is to create a visual representation of the answer.`;
+**Output Schema:**
+
+Your output MUST be a single, valid JSON array of content blocks. The available block types are:
+1.  Text Block: { "type": "text", "content": "Markdown-enabled text." }
+2.  KPI Block: { "type": "kpi", "content": { "title": "...", "value": ..., "change": "...", "changeType": "..." } }
+3.  Table Block: { "type": "table", "content": { "title": "...", "headers": [...], "rows": [...] } }
+4.  Chart Block: { "type": "chart", "content": { "title": "...", "chartType": "...", "data": {...} } }
+
+Construct the JSON response now.`;
 
     try {
         const model = genAI.getGenerativeModel({
-            model: "gemini-2.5-pro", // Using a more powerful model for better chart/table generation
+            model: "gemini-2.5-pro", // Using a powerful model for better chart/table generation
             generationConfig: { responseMimeType: "application/json" }
         });
         const result = await model.generateContent(prompt);
@@ -475,9 +1877,7 @@ CRITICAL RULE: You MUST use at least one \`chart\` or \`table\` block to visuali
     }
 }
 
-/**
- * [NEW] This function converts the structured JSON from the AI into a Streamdown string.
- */
+
 function convertInsightsToStreamdown(insights: InsightBlock[]): string {
     const streamdownParts: string[] = [];
 
@@ -516,7 +1916,6 @@ function convertInsightsToStreamdown(insights: InsightBlock[]): string {
         }
     }
 
-    // Join all parts with the Streamdown separator
     return streamdownParts.join('\n\n---\n\n');
 }
 
@@ -524,11 +1923,13 @@ function convertInsightsToStreamdown(insights: InsightBlock[]): string {
 // 3. PIPELINE ORCHESTRATOR
 // =================================================================================
 
-/**
- * [MODIFIED] The orchestrator now calls the conversion function and returns the `streamdown` string.
- */
 async function runAskPipeline(db: any, userId: string, message: string) {
+    console.log("[AskPipeline] Starting pipeline", { userId, messagePreview: message.slice(0, 80) });
     const { allConnections, connectionsBySchema } = await getUserConnections(db, userId);
+    console.log("[AskPipeline] Loaded user connections", {
+        count: allConnections.length,
+        schemas: allConnections.map((c: Connection) => c.schemaName),
+    });
 
     if (!env.GOOGLE_GENERATIVE_AI_API_KEY) {
         throw new Error("GEMINI_API_KEY environment variable is not set.");
@@ -536,6 +1937,7 @@ async function runAskPipeline(db: any, userId: string, message: string) {
     const genAI = new GoogleGenerativeAI(env.GOOGLE_GENERATIVE_AI_API_KEY);
 
     const requestedSchemaNames = await selectSourcesWithAI(genAI, message, allConnections);
+    console.log("[AskPipeline] AI selected schemas", { requestedSchemaNames });
     if (requestedSchemaNames.length === 0) {
         throw new ValidationError("Could not identify any relevant data sources for your question.");
     }
@@ -544,21 +1946,37 @@ async function runAskPipeline(db: any, userId: string, message: string) {
     const bigquery = new BigQuery({ projectId: env.GOOGLE_CLOUD_PROJECT_ID, credentials });
 
     const schemasWithData = await assessDataVolume(bigquery, requestedSchemaNames, env.GOOGLE_CLOUD_PROJECT_ID);
+    console.log("[AskPipeline] Schemas with data", { schemasWithData });
     if (schemasWithData.length === 0) {
         throw new ValidationError("The relevant data sources are connected but contain no data.");
     }
 
     const validSourceSchemas = await discoverAndCacheSchemas(bigquery, schemasWithData, env.GOOGLE_CLOUD_PROJECT_ID);
+    console.log("[AskPipeline] Discovered schema details", {
+        sources: validSourceSchemas.map(({ source, schemas }) => ({
+            source,
+            tableCount: schemas.length,
+        })),
+    });
     if (validSourceSchemas.length === 0) {
         throw new ValidationError("No schema information could be found for the selected data sources.");
     }
 
     const sqlQueries = await generateSQL(genAI, message, validSourceSchemas, env.GOOGLE_CLOUD_PROJECT_ID);
+    console.log("[AskPipeline] Generated SQL queries", {
+        totalQueries: sqlQueries.length,
+        sources: sqlQueries.map((query) => query.source),
+    });
     if (sqlQueries.length === 0) {
         throw new LLMError("The AI could not generate a valid query for your question.");
     }
 
     const { refined: aggregatedResults, activeSources } = refineAggregatedResults(message, await executeAndAggregateQueries(bigquery, sqlQueries), connectionsBySchema);
+    console.log("[AskPipeline] Aggregated query results", {
+        totalRows: aggregatedResults.totalRows,
+        activeSources: Array.from(activeSources),
+        failedSources: aggregatedResults.failedSources,
+    });
 
     const filteredSqlQueries = activeSources.size > 0
         ? sqlQueries.filter(query => activeSources.has(query.schemaName))
@@ -568,15 +1986,66 @@ async function runAskPipeline(db: any, userId: string, message: string) {
         ? validSourceSchemas.filter(schema => activeSources.has(schema.source))
         : validSourceSchemas;
 
+    // Determine primary schema for validation
+    const primaryQuery = filteredSqlQueries[0];
+    const primarySchemaName = primaryQuery?.schemaName ?? requestedSchemaNames[0] ?? "";
+
+    // Validate query results for anomalies
+    const historicalStats = resultValidator.getHistoricalStats(primarySchemaName);
+    const validationResult = resultValidator.validateResults(aggregatedResults.combinedData, {
+        question: message,
+        schemaName: primarySchemaName,
+        historicalStats,
+    });
+
+    if (!validationResult.isValid) {
+        console.warn("[AskPipeline] Result validation warnings", {
+            severity: validationResult.severity,
+            warnings: validationResult.warnings,
+            recommendations: validationResult.recommendations,
+        });
+    } else {
+        console.log("[AskPipeline] Result validation passed");
+    }
+
     const allTableSchemas = relevantSourceSchemas.flatMap(s => s.schemas);
     const sourceNamesForInsights = aggregatedResults.sourceSummary.map(s => connectionsBySchema.get(s.source)?.serviceName ?? s.source).join(', ');
 
-    const insights = await generateStructuredInsights(genAI, message, aggregatedResults.combinedData, sourceNamesForInsights, allTableSchemas);
+    // [ENHANCEMENT] Dynamically determine the domain and persona for the insight generation prompt.
+    const primaryConnection = primaryQuery ? connectionsBySchema.get(primaryQuery.schemaName) : undefined;
+    const primaryService = primaryConnection?.serviceName ?? '';
 
-    // [NEW] Call the conversion function to get the Streamdown string
+    const serviceToDomainMap: Record<string, string> = {
+        'google-analytics': 'Marketing Analytics',
+        'google-ads': 'Advertising Performance',
+        'facebook-ads': 'Social Media Advertising',
+        'stripe': 'Financial Performance',
+        'salesforce': 'Sales & CRM',
+    };
+    const dynamicDomain = serviceToDomainMap[primaryService] ?? 'General Business';
+    const dynamicPersona = `a Principal ${dynamicDomain} Analyst`;
+    console.log("[AskPipeline] Generating insights", {
+        dynamicDomain,
+        dynamicPersona,
+        sampleRowCount: aggregatedResults.combinedData.length,
+    });
+
+    const insights = await generateStructuredInsights(
+        genAI,
+        message,
+        aggregatedResults.combinedData,
+        sourceNamesForInsights,
+        allTableSchemas,
+        dynamicDomain, // Pass dynamic domain
+        dynamicPersona   // Pass dynamic persona
+    );
+    console.log("[AskPipeline] Insight generation complete", {
+        blockCount: insights.length,
+        blockTypes: insights.map((block) => block.type),
+    });
+
     const streamdownResponse = convertInsightsToStreamdown(insights);
 
-    // ... (rest of the data assembly remains the same)
     const schemaDetails = new Map(relevantSourceSchemas.map(({ source, schemas }) => [source, schemas]));
     const relevantSchemaNames = new Set(relevantSourceSchemas.map(schema => schema.source));
     const availableSources = schemasWithData
@@ -586,15 +2055,18 @@ async function runAskPipeline(db: any, userId: string, message: string) {
             const tableSchemas = schemaDetails.get(schemaName) ?? [];
             return { source: connection?.serviceName ?? schemaName, schemaName, tableCount: tableSchemas.length, hasData: true };
         });
-    const primaryQuery = filteredSqlQueries[0];
-    const primaryConnection = primaryQuery ? connectionsBySchema.get(primaryQuery.schemaName) : undefined;
-    const primarySchemaName = primaryQuery?.schemaName ?? requestedSchemaNames[0] ?? "";
+
     const primarySourceName = primaryConnection?.serviceName ?? primarySchemaName;
 
+    console.log("[AskPipeline] Pipeline complete", {
+        primarySchemaName,
+        primarySourceName,
+        dataVolume: aggregatedResults.totalRows,
+        totalSources: availableSources.length,
+    });
+
     return {
-        // [NEW] Add the streamdown string to the final response object
         streamdown: streamdownResponse,
-        // The original insights object is also useful to keep
         insights,
         query: filteredSqlQueries.map(q => {
             const connection = connectionsBySchema.get(q.schemaName);
@@ -612,6 +2084,12 @@ async function runAskPipeline(db: any, userId: string, message: string) {
             serviceName: connectionsBySchema.get(summary.source)?.serviceName ?? summary.source,
         })),
         failedSources: aggregatedResults.failedSources.map(schema => connectionsBySchema.get(schema)?.serviceName ?? schema),
+        validation: {
+            isValid: validationResult.isValid,
+            warnings: validationResult.warnings,
+            severity: validationResult.severity,
+            recommendations: validationResult.recommendations,
+        },
     };
 }
 
@@ -629,6 +2107,9 @@ export const chatRouter = createTRPCRouter({
                 return await runAskPipeline(ctx.db, ctx.session.user.id, input.message);
             } catch (error) {
                 console.error("Pipeline error:", error);
+                if (error instanceof SQLValidationError) {
+                    throw new Error(`Security validation failed: ${error.message}`);
+                }
                 if (error instanceof PipelineError) {
                     throw new Error(error.message);
                 }
@@ -643,7 +2124,6 @@ export const chatRouter = createTRPCRouter({
 // =================================================================================
 
 async function getTableSchemas(bigquery: BigQuery, schemaName: string, projectId: string): Promise<TableSchema[]> {
-    // ... (no changes in this function)
     try {
         const columnQuery = `
             SELECT table_name, column_name, data_type, is_nullable
@@ -667,4 +2147,59 @@ async function getTableSchemas(bigquery: BigQuery, schemaName: string, projectId
         console.error(`Error getting table schemas for ${schemaName}:`, error);
         return [];
     }
+}
+
+function shouldConvertLiteral(literal: string, lowerQuestion: string): boolean {
+    const trimmed = literal.trim();
+    if (trimmed.length < 2) {
+        return false;
+    }
+
+    const normalized = trimmed.toLowerCase();
+
+    if (!/[a-z]/i.test(trimmed)) {
+        return false;
+    }
+
+    if (!lowerQuestion.includes(normalized)) {
+        return false;
+    }
+
+    if (/\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+        return false;
+    }
+
+    if (/^\d+$/.test(trimmed)) {
+        return false;
+    }
+
+    if (/["%_]/.test(trimmed)) {
+        return false;
+    }
+
+    return true;
+}
+
+function applyFlexibleNameFilters(question: string, sql: string): string {
+    const lowerQuestion = question.toLowerCase();
+
+    const eqLowerPattern = /LOWER\(\s*([^\)]+?)\s*\)\s*=\s*'([^']+)'/gi;
+    let transformed = sql.replace(eqLowerPattern, (match, columnExpr, literal) => {
+        if (!shouldConvertLiteral(literal, lowerQuestion)) {
+            return match;
+        }
+        const normalizedLiteral = literal.trim().toLowerCase();
+        return `LOWER(${columnExpr.trim()}) LIKE '%${normalizedLiteral}%'`;
+    });
+
+    const eqPattern = /\b([A-Za-z0-9_.]+)\s*=\s*'([^']+)'/gi;
+    transformed = transformed.replace(eqPattern, (match, column, literal) => {
+        if (!shouldConvertLiteral(literal, lowerQuestion)) {
+            return match;
+        }
+        const normalizedLiteral = literal.trim().toLowerCase();
+        return `LOWER(${column.trim()}) LIKE '%${normalizedLiteral}%'`;
+    });
+
+    return transformed;
 }

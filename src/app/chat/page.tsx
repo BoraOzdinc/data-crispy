@@ -126,7 +126,20 @@ function DataTable({ data }: { data: Record<string, unknown>[] }) {
     return <p className="text-sm text-gray-500">No data available</p>;
   }
 
-  const columns = Object.keys(data[0]!);
+  const columnOrder = new Set<string>();
+  for (const row of data) {
+    if (!row) continue;
+    for (const key of Object.keys(row)) {
+      columnOrder.add(key);
+    }
+  }
+
+  const columns = Array.from(columnOrder);
+  const sourceIndex = columns.indexOf("_source");
+  if (sourceIndex > 0) {
+    columns.splice(sourceIndex, 1);
+    columns.unshift("_source");
+  }
   const formatValue = (value: unknown): string => {
     if (value === null || value === undefined) return "";
 
