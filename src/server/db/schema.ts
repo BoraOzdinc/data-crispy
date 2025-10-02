@@ -111,3 +111,67 @@ export type Connection = InferSelectModel<typeof connections>;
 export const connectionsRelations = relations(connections, ({ one }) => ({
   user: one(users, { fields: [connections.userId], references: [users.id] }),
 }));
+
+export const chats = createTable(
+  "chat",
+  (d) => ({
+    id: d
+      .varchar({ length: 255 })
+      .notNull()
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    userId: d
+      .varchar({ length: 255 })
+      .notNull()
+      .references(() => users.id),
+    title: d.varchar({ length: 500 }),
+    createdAt: d
+      .timestamp({ mode: "date", withTimezone: true })
+      .default(sql`CURRENT_TIMESTAMP`)
+      .notNull(),
+    updatedAt: d
+      .timestamp({ mode: "date", withTimezone: true })
+      .default(sql`CURRENT_TIMESTAMP`)
+      .notNull(),
+  }),
+  (t) => [index("chat_user_id_idx").on(t.userId)],
+);
+
+export type Chat = InferSelectModel<typeof chats>;
+
+export const chatsRelations = relations(chats, ({ one, many }) => ({
+  user: one(users, { fields: [chats.userId], references: [users.id] }),
+  messages: many(messages),
+}));
+
+export const messages = createTable(
+  "message",
+  (d) => ({
+    id: d
+      .varchar({ length: 255 })
+      .notNull()
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    chatId: d
+      .varchar({ length: 255 })
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    role: d.varchar({ length: 50 }).notNull(), // 'user' or 'assistant'
+    content: d.text().notNull(),
+    streamdown: d.text(),
+    data: d.jsonb(), // For storing the query results
+    query: d.text(), // For storing the executed SQL query
+    sourceResults: d.jsonb(), // For storing source information
+    createdAt: d
+      .timestamp({ mode: "date", withTimezone: true })
+      .default(sql`CURRENT_TIMESTAMP`)
+      .notNull(),
+  }),
+  (t) => [index("message_chat_id_idx").on(t.chatId)],
+);
+
+export type Message = InferSelectModel<typeof messages>;
+
+export const messagesRelations = relations(messages, ({ one }) => ({
+  chat: one(chats, { fields: [messages.chatId], references: [chats.id] }),
+}));

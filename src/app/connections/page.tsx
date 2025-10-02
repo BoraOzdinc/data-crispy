@@ -21,13 +21,15 @@ import {
 import { api } from "~/trpc/react";
 
 const sources = [
-  { name: "GitHub", logo: "🐙", serviceName: "github" },
-  { name: "AWS S3", logo: "📊", serviceName: "aws_s3" },
+  { name: "Google Analytics", logo: "🐙", serviceName: "google_analytics_4" },
+  { name: "PostHog", logo: "📊", serviceName: "posthog" },
   { name: "Facebook Ads", logo: "📘", serviceName: "facebook_ads" },
   { name: "Twitter Ads", logo: "🐦", serviceName: "twitter_ads" },
-  { name: "LinkedIn Ads", logo: "💼", serviceName: "linkedin_ads" },
-  { name: "Stripe", logo: "💳", serviceName: "stripe" },
-  { name: "Youtube", logo: "💳", serviceName: "youtube_analytics" },
+  {
+    name: "LinkedIn Company Page",
+    logo: "💼",
+    serviceName: "linkedin_company_pages",
+  },
 ];
 
 export default function Connections() {
