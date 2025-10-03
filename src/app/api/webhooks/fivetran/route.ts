@@ -90,10 +90,16 @@ async function processWebhookInBackground(
 export async function POST(request: NextRequest) {
     try {
         const payload = (await request.json()) as FivetranWebhookPayload;
-
+        // Only process sync_end events
+        if (payload.event === "test_event") {
+            console.log(`test event detected: ${payload.event}`);
+            return NextResponse.json(
+                { message: "Event type not processed" },
+                { status: 200 }
+            );
+        }
         // Verify the webhook secret
         const webhookSecret = process.env.FIVETRAN_WEBHOOK_SECRET;
-        console.log("fivetran payload: ", payload);
 
         if (webhookSecret && payload.secret !== webhookSecret) {
             console.error("Invalid webhook secret");
