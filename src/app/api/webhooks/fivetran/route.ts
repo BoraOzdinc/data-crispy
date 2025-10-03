@@ -93,6 +93,8 @@ export async function POST(request: NextRequest) {
 
         // Verify the webhook secret
         const webhookSecret = process.env.FIVETRAN_WEBHOOK_SECRET;
+        console.log("fivetran payload: ", payload);
+
         if (webhookSecret && payload.secret !== webhookSecret) {
             console.error("Invalid webhook secret");
             return NextResponse.json(
