@@ -1,4 +1,3 @@
-
 /* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unused-vars, @typescript-eslint/no-unsafe-call */
 import { BigQuery } from "@google-cloud/bigquery";
 import { GoogleGenerativeAI } from "@google/generative-ai";
@@ -418,24 +417,28 @@ class ReliableSQLGenerator {
     private fastModel: ChatGoogleGenerativeAI;
     private examples: SQLExample[];
     private outputParser: StringOutputParser;
+    private sqlCache = new Map<string, { sql: string; timestamp: number }>();
+    private rateLimitTracker: { requests: number; resetTime: number } = { requests: 0, resetTime: Date.now() + 60000 };
+    private readonly CACHE_TTL = 30 * 60 * 1000; // 30 minutes
+    private readonly MAX_REQUESTS_PER_MINUTE = 15; // Conservative limit
 
     constructor() {
         // Primary model: Gemini 2.5 Pro for complex queries
         this.primaryModel = new ChatGoogleGenerativeAI({
             model: "gemini-2.5-pro",
             apiKey: env.GOOGLE_GENERATIVE_AI_API_KEY,
-            maxRetries: 3,
-            temperature: 0.1, // Low temperature for deterministic SQL
-            maxOutputTokens: 8192,
+            maxRetries: 2, // Reduced retries to avoid rate limits
+            temperature: 0.1,
+            maxOutputTokens: 6144, // Reduced token limit
         });
 
         // Fallback model: Gemini Flash for speed when primary fails
         this.fallbackModel = new ChatGoogleGenerativeAI({
             model: "gemini-flash-latest",
             apiKey: env.GOOGLE_GENERATIVE_AI_API_KEY,
-            maxRetries: 2,
+            maxRetries: 1, // Minimal retries for fallback
             temperature: 0.1,
-            maxOutputTokens: 8192,
+            maxOutputTokens: 4096, // Reduced token limit
         });
 
         // Fast model: For simple queries and source selection
@@ -451,60 +454,123 @@ class ReliableSQLGenerator {
         this.examples = this.loadSQLExamples();
     }
 
+    private checkRateLimit(): boolean {
+        const now = Date.now();
+
+        // Reset counter if minute has passed
+        if (now > this.rateLimitTracker.resetTime) {
+            this.rateLimitTracker.requests = 0;
+            this.rateLimitTracker.resetTime = now + 60000;
+        }
+
+        return this.rateLimitTracker.requests < this.MAX_REQUESTS_PER_MINUTE;
+    }
+
+    private incrementRateLimit(): void {
+        this.rateLimitTracker.requests++;
+    }
+
+    private generateCacheKey(question: string, schemaName: string, schemas: TableSchema[]): string {
+        const schemaHash = schemas.map(s => `${s.tableName}:${s.columns.length}`).join('|');
+        return `${question.toLowerCase().trim()}:${schemaName}:${schemaHash}`;
+    }
+
+    private async waitForRateLimit(): Promise<void> {
+        const waitTime = Math.max(0, this.rateLimitTracker.resetTime - Date.now());
+        if (waitTime > 0) {
+            console.log(`[RateLimit] Waiting ${Math.ceil(waitTime / 1000)}s before next request...`);
+            await new Promise(resolve => setTimeout(resolve, waitTime + 1000)); // Extra 1s buffer
+        }
+    }
+
     private loadSQLExamples(): SQLExample[] {
         // Few-shot examples for better SQL generation
+        // NOTE: These use placeholder names - the model MUST replace with actual schema table names
         return [
             {
-                input: "Show me total revenue for last 30 days",
+                input: "Show me website traffic stats",
                 output: `SELECT 
-    SUM(amount) as total_revenue,
-    COUNT(*) as transaction_count
-FROM \`project.schema.transactions\`
-WHERE DATE(created_at) >= DATE_SUB(CURRENT_DATE(), INTERVAL 30 DAY)
-    AND status = 'completed'`,
-                context: "Financial data with transactions table"
+    SUM(sessions) as total_sessions,
+    SUM(page_views) as total_page_views,
+    AVG(session_duration) as avg_duration
+FROM \`project_id.schema_name.actual_table_name\`
+WHERE DATE(date) >= DATE_SUB(CURRENT_DATE(), INTERVAL 30 DAY)`,
+                context: "Analytics data - use actual table from schema"
             },
             {
-                input: "Top 10 users by engagement",
+                input: "Top performing content",
                 output: `SELECT 
-    user_id,
-    name,
-    COUNT(*) as engagement_count,
-    MAX(last_active) as last_active
-FROM \`project.schema.user_activity\`
-GROUP BY user_id, name
-ORDER BY engagement_count DESC
-LIMIT 10`,
-                context: "User activity tracking"
-            },
-            {
-                input: "Channel performance comparison",
-                output: `SELECT 
-    channel_name,
+    page_title,
     SUM(views) as total_views,
-    SUM(clicks) as total_clicks,
-    ROUND(SUM(clicks) / NULLIF(SUM(views), 0) * 100, 2) as ctr_percentage
-FROM \`project.schema.channel_metrics\`
+    SUM(unique_visitors) as unique_visitors
+FROM \`project_id.schema_name.actual_table_name\`
 WHERE DATE(date) >= DATE_SUB(CURRENT_DATE(), INTERVAL 7 DAY)
-GROUP BY channel_name
-ORDER BY total_views DESC`,
-                context: "Marketing channel analytics"
+GROUP BY page_title
+ORDER BY total_views DESC
+LIMIT 10`,
+                context: "Content analytics - use actual schema tables"
             },
             {
-                input: "User growth trend by month",
+                input: "User engagement trends",
                 output: `SELECT 
-    DATE_TRUNC(created_at, MONTH) as month,
-    COUNT(*) as new_users,
-    SUM(COUNT(*)) OVER (ORDER BY DATE_TRUNC(created_at, MONTH)) as cumulative_users
-FROM \`project.schema.users\`
-GROUP BY month
-ORDER BY month DESC`,
-                context: "User registration tracking"
+    DATE(timestamp) as day,
+    COUNT(DISTINCT user_id) as daily_active_users,
+    COUNT(*) as total_events
+FROM \`project_id.schema_name.actual_events_table\`
+WHERE DATE(timestamp) >= DATE_SUB(CURRENT_DATE(), INTERVAL 14 DAY)
+GROUP BY day
+ORDER BY day DESC`,
+                context: "Event tracking - replace with real table names"
+            },
+            {
+                input: "Company performance overview",
+                output: `SELECT 
+    COUNT(*) as total_records,
+    COUNT(DISTINCT user_id) as unique_users,
+    MAX(DATE(created_at)) as latest_data
+FROM \`project_id.schema_name.main_table\`
+WHERE DATE(created_at) >= DATE_SUB(CURRENT_DATE(), INTERVAL 30 DAY)`,
+                context: "General stats - use actual schema tables"
             },
         ];
     }
 
     async selectSourcesWithAI(question: string, connections: Connection[]): Promise<string[]> {
+        // Simple heuristic-based selection to avoid API calls when possible
+        const questionLower = question.toLowerCase();
+
+        // Keywords that suggest all sources should be used
+        const allSourcesKeywords = ['company', 'overall', 'total', 'all', 'entire', 'complete', 'comprehensive'];
+        if (allSourcesKeywords.some(keyword => questionLower.includes(keyword))) {
+            console.log("[Heuristic] Using all sources based on keywords");
+            return connections.map(c => c.schemaName);
+        }
+
+        // Service-specific keywords
+        const serviceKeywords = {
+            'google': ['google', 'analytics', 'ga4', 'search', 'ads'],
+            'linkedin': ['linkedin', 'professional', 'network'],
+            'posthog': ['posthog', 'events', 'tracking', 'behavior']
+        };
+
+        for (const [service, keywords] of Object.entries(serviceKeywords)) {
+            if (keywords.some(keyword => questionLower.includes(keyword))) {
+                const matchingConnections = connections.filter(c =>
+                    c.serviceName.toLowerCase().includes(service)
+                );
+                if (matchingConnections.length > 0) {
+                    console.log(`[Heuristic] Using ${service} sources based on keywords`);
+                    return matchingConnections.map(c => c.schemaName);
+                }
+            }
+        }
+
+        // If no heuristic match and rate limit allows, use AI
+        if (!this.checkRateLimit()) {
+            console.log("[RateLimit] Skipping AI source selection, using all sources");
+            return connections.map(c => c.schemaName);
+        }
+
         const sourceDescriptions = connections.map(conn =>
             JSON.stringify({
                 serviceName: conn.serviceName,
@@ -512,25 +578,16 @@ ORDER BY month DESC`,
             })
         ).join('\n');
 
-        const prompt = PromptTemplate.fromTemplate(`You are an expert data routing agent. Select the most relevant data sources to answer a user's question.
+        const prompt = PromptTemplate.fromTemplate(`Select relevant data sources. Return JSON array of schemaName values.
 
-USER QUESTION:
-"{question}"
+QUESTION: "{question}"
 
-AVAILABLE DATA SOURCES:
-{sources}
+SOURCES:\n{sources}
 
-SELECTION CRITERIA:
-1. Analyze the user's question to identify key entities and metrics
-2. Match the intent with service names and descriptions
-3. If the question implies aggregation across multiple accounts (e.g., "all channels", "every account"), select ALL matching sources
-4. For specific queries, select only the most relevant source
-
-OUTPUT: Return ONLY a JSON array of "schemaName" values. Example: ["schema1", "schema2"]
-
-JSON Response:`);
+JSON:`);
 
         try {
+            this.incrementRateLimit();
             const chain = prompt.pipe(this.fastModel).pipe(this.outputParser);
             const result = await chain.invoke({
                 question,
@@ -560,20 +617,105 @@ JSON Response:`);
         schemas: TableSchema[],
         projectId: string,
         schemaName: string,
-        useComplexModel = false
+        useComplexModel = true // Default to the more powerful model
     ): Promise<string> {
-        const schemaDescription = schemas
-            .map(table =>
-                `Table: ${table.tableName}\nColumns:\n${table.columns
-                    .map(col => `  - ${col.columnName}: ${col.dataType}`)
-                    .join('\n')}`
-            )
+        console.log(`[LangChain] Generating SQL for question: "${question}" with schema: ${schemaName}`);
+        console.log(`[LangChain] Available tables:`, schemas.map(s => s.tableName));
+
+        // Check cache first
+        const cacheKey = this.generateCacheKey(question, schemaName, schemas);
+        const cached = this.sqlCache.get(cacheKey);
+        if (cached && Date.now() - cached.timestamp < this.CACHE_TTL) {
+            console.log(`[Cache] Using cached SQL for similar query`);
+            return cached.sql;
+        }
+
+        // Check rate limits
+        if (!this.checkRateLimit()) {
+            console.warn(`[RateLimit] Rate limit reached, waiting...`);
+            await this.waitForRateLimit();
+        }
+
+        // Use fast model by default to reduce rate limits, only use complex for difficult queries
+        const model = useComplexModel && schemas.length > 5 ? this.primaryModel : this.fallbackModel;
+        const modelName = useComplexModel && schemas.length > 5 ? 'gemini-2.5-pro' : 'gemini-flash-latest';
+        console.log(`[LangChain] Using model: ${modelName}`);
+
+        const schemaString = schemas
+            .map(s => `**Table: \`${projectId}.${schemaName}.${s.tableName}\`**\nColumns: ${s.columns.map(c => `\`${c.columnName}\` (${c.dataType})`).join(', ')}`)
             .join('\n\n');
 
-        // Create few-shot prompt template
-        const examplePrompt = PromptTemplate.fromTemplate(
-            "Question: {input}\nSQL:\n{output}"
-        );
+        try {
+            this.incrementRateLimit();
+
+            // First attempt with the full few-shot prompt
+            const result = await this.runSQLGenerationChain(model, question, schemaString, projectId, schemaName);
+            console.log(`[LangChain] SQL generated successfully on first attempt with ${modelName}`);
+
+            const sql = this.extractSQL(result);
+
+            // Cache successful result
+            this.sqlCache.set(cacheKey, { sql, timestamp: Date.now() });
+
+            return sql;
+        } catch (error) {
+            console.warn(`[LangChain] Initial SQL generation failed. Error:`, error);
+
+            // Check if it's a rate limit error
+            if (error instanceof Error && (error.message.includes('429') || error.message.includes('rate limit'))) {
+                console.warn(`[RateLimit] Detected rate limit error, waiting before retry...`);
+                await this.waitForRateLimit();
+            }
+
+            // Retry attempt with a simpler, more direct prompt
+            try {
+                const simplifiedPrompt = `You are a Google BigQuery expert. Your ONLY task is to generate a single, valid SQL query.
+
+**CRITICAL RULES:**
+1.  **Strictly Adhere to Schema:** You MUST ONLY use the tables and columns listed in the "AVAILABLE TABLES" section below. Do not invent or assume any table or column names. If you cannot answer the question with the given tables, generate a query that selects the text 'Unable to answer question with available tables'.
+2.  **Fully Qualify Table Names:** ALL table names MUST be fully qualified: \`${projectId}.${schemaName}.table_name\`
+3.  **Use Backticks:** Use backticks around all table and column references.
+
+**AVAILABLE TABLES:**
+{schema}
+
+**USER QUESTION:**
+{input}
+
+**SQL QUERY:`;
+
+                const promptTemplate = PromptTemplate.fromTemplate(simplifiedPrompt);
+                const chain = promptTemplate.pipe(model).pipe(this.outputParser);
+
+                const result = await chain.invoke({
+                    input: question,
+                    schema: schemaString,
+                    projectId,
+                    schemaName,
+                });
+
+                const cleanSQL = this.extractSQL(result);
+                console.log(`[LangChain] SQL generated successfully on retry with simplified prompt.`);
+                return cleanSQL;
+
+            } catch (retryError) {
+                console.error(`[LangChain] SQL generation failed on both attempts:`, retryError);
+                throw new LLMError(`SQL generation failed: ${(retryError as Error).message}`);
+            }
+        }
+    }
+
+    private async runSQLGenerationChain(
+        model: ChatGoogleGenerativeAI,
+        question: string,
+        schemaString: string,
+        projectId: string,
+        schemaName: string
+    ): Promise<string> {
+        const examplePrompt = new PromptTemplate({
+            template: "User question: {input}\nSQL query: {output}",
+            inputVariables: ["input", "output"],
+        });
 
         const fewShotPrompt = new FewShotPromptTemplate({
             examples: this.examples.slice(0, 3).map(ex => ({
@@ -581,15 +723,18 @@ JSON Response:`);
                 output: ex.output,
             })),
             examplePrompt,
-            prefix: `You are a Google BigQuery expert. Generate a single, valid SQL query based on these principles:
+            prefix: `You are a Google BigQuery expert. Your ONLY task is to generate a single, valid SQL query using EXCLUSIVELY the tables and columns provided below.
 
-**CRITICAL RULES:**
-1. ALL table names MUST be fully qualified: \`${projectId}.${schemaName}.table_name\`
-2. Use backticks around all table references
-3. For string comparisons, use: LOWER(column) LIKE '%value%'
-4. Prefer aggregations and analytics over raw data dumps
-5. Always consider date filters for time-series data
-6. Use proper JOIN syntax when combining tables
+**CRITICAL RULES - VIOLATION WILL CAUSE FAILURE:**
+1.  **SCHEMA ENFORCEMENT:** You MUST ONLY use tables and columns from the "AVAILABLE TABLES" section below. Any reference to tables not listed will cause validation failure.
+2.  **NO INVENTED NAMES:** Do NOT create, assume, or invent any table names like "ProjectMetrics", "EventMetrics", "SessionMetrics", etc. These will cause errors.
+3.  **FULLY QUALIFIED NAMES:** ALL table references MUST be: \`${projectId}.${schemaName}.actual_table_name\`
+4.  **EXACT COLUMN NAMES:** Use only the exact column names provided in the schema.
+5.  **BACKTICKS REQUIRED:** Use backticks around all table and column references.
+6.  **PREFER AGGREGATIONS:** Use SUM, COUNT, AVG for meaningful insights.
+7.  **DATE FILTERING:** Add appropriate date filters for time-series data.
+
+Note: The examples below use placeholder names. You MUST replace them with actual table/column names from the provided schema.
 
 **EXAMPLES:**`,
             suffix: `
@@ -597,78 +742,21 @@ JSON Response:`);
 **AVAILABLE TABLES:**
 {schema}
 
-**USER QUESTION:** "{question}"
+**USER QUESTION:**
+{input}
 
-**TASK:** Generate ONLY the SQL query. No explanations, no markdown, just the query.
-
-SQL:`,
-            inputVariables: ["question", "schema"],
+**SQL QUERY:`,
+            inputVariables: ["input", "schema", "projectId", "schemaName"],
+            exampleSeparator: "\n\n",
         });
 
-        // Determine which model to use based on query complexity
-        const model = this.determineModel(question, useComplexModel);
-
-        try {
-            // Try primary model with few-shot learning
-            const modelName = model === this.primaryModel ? "gemini-2.5-pro" : "gemini-flash-latest";
-            console.log(`[LangChain] Generating SQL with ${modelName}`, {
-                schemaName,
-                questionPreview: question.slice(0, 60),
-            });
-
-            const chain = fewShotPrompt.pipe(model).pipe(this.outputParser);
-            const result = await chain.invoke({
-                question,
-                schema: schemaDescription,
-            });
-
-            const cleanSQL = this.extractSQL(result);
-            console.log(`[LangChain] SQL generated successfully with ${modelName}`);
-            return cleanSQL;
-
-        } catch (error) {
-            console.error(`[LangChain] Primary model failed:`, error);
-
-            // Fallback to simpler model
-            if (model === this.primaryModel) {
-                console.log("[LangChain] Attempting fallback to fast model");
-                try {
-                    const chain = fewShotPrompt.pipe(this.fallbackModel).pipe(this.outputParser);
-                    const result = await chain.invoke({
-                        question,
-                        schema: schemaDescription,
-                    });
-
-                    const cleanSQL = this.extractSQL(result);
-                    console.log("[LangChain] SQL generated successfully with fallback model");
-                    return cleanSQL;
-                } catch (fallbackError) {
-                    console.error("[LangChain] Fallback model also failed:", fallbackError);
-                    throw new LLMError("Both primary and fallback models failed to generate SQL");
-                }
-            }
-
-            throw new LLMError(`SQL generation failed: ${(error as Error).message}`);
-        }
-    }
-
-    private determineModel(question: string, forceComplex: boolean): ChatGoogleGenerativeAI {
-        if (forceComplex) {
-            return this.primaryModel;
-        }
-
-        // Use complex model for sophisticated queries
-        const complexIndicators = [
-            /\b(compare|trend|growth|correlation|analyze|forecast)\b/i,
-            /\b(year over year|yoy|month over month|mom)\b/i,
-            /\b(breakdown|distribution|segment|cohort)\b/i,
-            /\b(funnel|conversion|retention)\b/i,
-            /\b(top \d+|bottom \d+|rank)\b/i,
-        ];
-
-        const isComplex = complexIndicators.some(pattern => pattern.test(question));
-
-        return isComplex ? this.primaryModel : this.fallbackModel;
+        const chain = fewShotPrompt.pipe(model).pipe(this.outputParser);
+        return await chain.invoke({
+            input: question,
+            schema: schemaString,
+            projectId,
+            schemaName,
+        });
     }
 
     private extractSQL(rawOutput: string): string {
@@ -743,8 +831,53 @@ SQL:`,
     }
 }
 
-// Global SQL generator instance
+// Global SQL generator instance with rate limiting
 const sqlGenerator = new ReliableSQLGenerator();
+
+// Global request queue to manage API calls
+class RequestQueue {
+    private queue: Array<() => Promise<any>> = [];
+    private processing = false;
+    private readonly DELAY_BETWEEN_REQUESTS = 2000; // 2 seconds between requests
+
+    async add<T>(request: () => Promise<T>): Promise<T> {
+        return new Promise((resolve, reject) => {
+            this.queue.push(async () => {
+                try {
+                    const result = await request();
+                    resolve(result);
+                } catch (error) {
+                    reject(error instanceof Error ? error : new Error(String(error)));
+                }
+            });
+            void this.process();
+        });
+    }
+
+    private async process() {
+        if (this.processing || this.queue.length === 0) return;
+
+        this.processing = true;
+
+        while (this.queue.length > 0) {
+            const request = this.queue.shift()!;
+            try {
+                await request();
+            } catch (error) {
+                console.error('[RequestQueue] Request failed:', error);
+            }
+
+            // Wait between requests to avoid rate limits
+            if (this.queue.length > 0) {
+                await new Promise(resolve => setTimeout(resolve, this.DELAY_BETWEEN_REQUESTS));
+            }
+        }
+
+        this.processing = false;
+    }
+}
+
+const requestQueue = new RequestQueue();
 
 // =================================================================================
 // QUERY RESULT VALIDATION SYSTEM
@@ -1743,7 +1876,7 @@ async function generateSQL(genAI: GoogleGenerativeAI, question: string, sourceSc
                 schemas,
                 projectId,
                 schemaName,
-                false // Start with fast model
+                false // Use fast model by default to avoid rate limits
             );
 
             const normalizedSql = enforceDayIntervals(rawSql);

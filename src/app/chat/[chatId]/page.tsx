@@ -3,13 +3,14 @@
 import { Eye, EyeOff } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
 import type { ComponentType, KeyboardEvent, ReactNode } from "react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Streamdown } from "streamdown";
 import { StreamdownChart } from "~/components/streamdown-chart";
 import { StreamdownTable } from "~/components/streamdown-table";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Separator } from "~/components/ui/separator";
+import { Skeleton } from "~/components/ui/skeleton";
 import {
   Table,
   TableBody,
@@ -41,7 +42,6 @@ interface Message {
   timestamp: Date;
 }
 
-// [NEW] Define the components to be used by Streamdown
 const streamdownComponents: Record<string, ComponentType> = {
   "sd-chart": StreamdownChart,
   "sd-table": StreamdownTable,
@@ -233,11 +233,49 @@ export default function Chat() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputValue, setInputValue] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const [latestResponse, setLatestResponse] = useState<ChatResponse | null>(
+    null,
+  );
   const [progress, setProgress] = useState<{
     stage: string;
     message: string;
     progress: number;
   } | null>(null);
+
+  const [isResizing, setIsResizing] = useState(false);
+  const [paneWidth, setPaneWidth] = useState(50);
+  const mainContentRef = useRef<HTMLDivElement>(null);
+
+  const handleMouseDown = (e: React.MouseEvent) => {
+    e.preventDefault();
+    setIsResizing(true);
+  };
+
+  const handleMouseUp = () => {
+    setIsResizing(false);
+  };
+
+  const handleMouseMove = useCallback(
+    (e: MouseEvent) => {
+      if (isResizing && mainContentRef.current) {
+        const rect = mainContentRef.current.getBoundingClientRect();
+        const newWidth = ((e.clientX - rect.left) / rect.width) * 100;
+        if (newWidth > 25 && newWidth < 75) {
+          setPaneWidth(newWidth);
+        }
+      }
+    },
+    [isResizing],
+  );
+
+  useEffect(() => {
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+    return () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+    };
+  }, [handleMouseMove]);
 
   // Load chat history using tRPC
   const { data: chatData, isLoading: isLoadingHistory } =
@@ -249,41 +287,44 @@ export default function Chat() {
   // Update messages when chat data is loaded
   useEffect(() => {
     if (chatData?.messages) {
-      const loadedMessages: Message[] = chatData.messages.map((msg) => {
-        if (msg.role === "assistant" && msg.streamdown) {
-          return {
-            id: msg.id,
-            content: (
-              <AssistantResponse
-                response={{
-                  streamdown: msg.streamdown,
-                  data: (msg.data as Record<string, unknown>[]) ?? [],
-                  query: msg.query ?? "",
-                  sourceResults:
-                    (msg.sourceResults as Array<{
-                      source: string;
-                      rowCount: number;
-                      hasError: boolean;
-                      error?: string;
-                      serviceName?: string;
-                    }>) ?? [],
-                }}
-              />
-            ),
-            role: "assistant" as const,
-            timestamp: new Date(msg.createdAt),
-          };
-        } else {
-          return {
+      const loadedMessages: Message[] = [];
+      let lastAssistantResponse: ChatResponse | null = null;
+
+      for (const msg of chatData.messages) {
+        if (msg.role === "user") {
+          loadedMessages.push({
             id: msg.id,
             content: msg.content,
-            role: msg.role as "user" | "assistant",
+            role: "user",
             timestamp: new Date(msg.createdAt),
+          });
+        } else if (msg.role === "assistant" && msg.streamdown) {
+          loadedMessages.push({
+            id: msg.id,
+            content: "I can help you with that.",
+            role: "assistant",
+            timestamp: new Date(msg.createdAt),
+          });
+          lastAssistantResponse = {
+            streamdown: msg.streamdown,
+            data: (msg.data as Record<string, unknown>[]) ?? [],
+            query: msg.query ?? "",
+            sourceResults:
+              (msg.sourceResults as Array<{
+                source: string;
+                rowCount: number;
+                hasError: boolean;
+                error?: string;
+                serviceName?: string;
+              }>) ?? [],
           };
         }
-      });
+      }
 
       setMessages(loadedMessages);
+      if (lastAssistantResponse) {
+        setLatestResponse(lastAssistantResponse);
+      }
     }
   }, [chatData]);
 
@@ -300,11 +341,21 @@ export default function Chat() {
     const messageToSend = inputValue;
     setInputValue("");
     setIsLoading(true);
+    setLatestResponse(null); // Clear previous response
     setProgress({
       stage: "initialization",
       message: "Starting...",
       progress: 0,
     });
+
+    // Add a placeholder AI message
+    const aiPlaceholder: Message = {
+      id: crypto.randomUUID(),
+      content: "I can help you with that.",
+      role: "assistant",
+      timestamp: new Date(),
+    };
+    setMessages((prev) => [...prev, aiPlaceholder]);
 
     try {
       const response = await fetch("/api/chat", {
@@ -352,13 +403,7 @@ export default function Chat() {
                 progress: data.progress!,
               });
             } else if (data.type === "result") {
-              const assistantMessage: Message = {
-                id: crypto.randomUUID(),
-                content: <AssistantResponse response={data.data!} />,
-                role: "assistant",
-                timestamp: new Date(),
-              };
-              setMessages((prev) => [...prev, assistantMessage]);
+              setLatestResponse(data.data!);
               setProgress(null);
 
               // If this was a new chat and we got a chatId back, redirect
@@ -392,97 +437,134 @@ export default function Chat() {
     }
   };
 
+  const isWelcomeScreen = messages.length === 0 && !isLoading;
+
   return (
-    <div className="flex h-screen flex-col bg-gray-50">
+    <div className="flex h-screen flex-col bg-gray-50" ref={mainContentRef}>
       <header className="border-b bg-white p-4">
         <h1 className="text-xl font-bold text-gray-900">Data Chat</h1>
       </header>
-      <main className="flex-1 space-y-6 overflow-y-auto p-4">
-        {isLoadingHistory ? (
-          <div className="flex h-full items-center justify-center">
-            <div className="text-center">
-              <div className="mb-4 inline-block h-8 w-8 animate-spin rounded-full border-4 border-solid border-gray-800 border-r-transparent"></div>
-              <p className="text-gray-600">Loading chat history...</p>
-            </div>
-          </div>
-        ) : messages.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-center">
-            <div>
-              <h2 className="text-xl font-semibold text-gray-800">Welcome</h2>
-              <p className="text-gray-600">
-                Ask a question about your connected data sources to begin.
-              </p>
-            </div>
-          </div>
-        ) : (
-          messages.map((message) => (
-            <div
-              key={message.id}
-              className={`flex items-start gap-3 ${
-                message.role === "user" ? "flex-row-reverse" : ""
-              }`}
-            >
-              <div
-                className={`flex h-8 w-8 items-center justify-center rounded-full font-semibold text-white ${
-                  message.role === "user" ? "bg-blue-500" : "bg-gray-700"
-                }`}
-              >
-                {message.role === "user" ? "U" : "AI"}
-              </div>
-              <div
-                className={`w-full max-w-xs rounded-lg px-4 py-3 shadow-sm lg:max-w-3xl ${
-                  message.role === "user"
-                    ? "rounded-br-none bg-blue-500 text-white"
-                    : "rounded-bl-none border bg-white text-gray-900"
-                }`}
-              >
-                {message.content}
-              </div>
-            </div>
-          ))
-        )}
-        {isLoading && progress && (
-          <div className="flex items-start gap-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-700 font-semibold text-white">
-              AI
-            </div>
-            <div className="w-full max-w-xs rounded-lg border bg-white px-4 py-3 shadow-sm lg:max-w-3xl">
-              <div className="space-y-2">
-                <p className="text-sm font-medium text-gray-700">
-                  {progress.message}
-                </p>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-gray-200">
-                  <div
-                    className="h-full bg-blue-500 transition-all duration-300"
-                    style={{ width: `${progress.progress}%` }}
-                  />
+      <div className="flex flex-1 overflow-hidden">
+        {/* Left Pane */}
+        <div
+          className="flex flex-col border-r"
+          style={{ flexBasis: `${paneWidth}%` }}
+        >
+          <main className="flex-1 space-y-6 overflow-y-auto p-4">
+            {isLoadingHistory ? (
+              <div className="flex h-full items-center justify-center">
+                <div className="text-center">
+                  <div className="mb-4 inline-block h-8 w-8 animate-spin rounded-full border-4 border-solid border-gray-800 border-r-transparent"></div>
+                  <p className="text-gray-600">Loading chat history...</p>
                 </div>
-                <p className="text-xs capitalize text-gray-500">
-                  {progress.stage.replace(/-/g, " ")}
+              </div>
+            ) : isWelcomeScreen ? (
+              <div className="flex h-full items-center justify-center text-center">
+                <div>
+                  <h2 className="text-xl font-semibold text-gray-800">
+                    Welcome
+                  </h2>
+                  <p className="text-gray-600">
+                    Ask a question about your connected data sources to begin.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              messages.map((message) => (
+                <div
+                  key={message.id}
+                  className={`flex items-start gap-3 ${
+                    message.role === "user" ? "flex-row-reverse" : ""
+                  }`}
+                >
+                  <div
+                    className={`flex h-8 w-8 items-center justify-center rounded-full font-semibold text-white ${
+                      message.role === "user" ? "bg-blue-500" : "bg-gray-700"
+                    }`}
+                  >
+                    {message.role === "user" ? "U" : "AI"}
+                  </div>
+                  <div
+                    className={`w-full max-w-xs rounded-lg px-4 py-3 shadow-sm lg:max-w-3xl ${
+                      message.role === "user"
+                        ? "rounded-br-none bg-blue-500 text-white"
+                        : "rounded-bl-none border bg-white text-gray-900"
+                    }`}
+                  >
+                    {message.content}
+                  </div>
+                </div>
+              ))
+            )}
+          </main>
+          <footer className="border-t bg-white p-4">
+            <div className="flex items-center gap-2">
+              <Input
+                value={inputValue}
+                onChange={(e) => setInputValue(e.target.value)}
+                onKeyDown={handleKeyPress}
+                placeholder="e.g., How did my campaigns perform last week?"
+                className="flex-1"
+                disabled={isLoading}
+              />
+              <Button
+                onClick={handleSend}
+                disabled={!inputValue.trim() || isLoading}
+              >
+                Send
+              </Button>
+            </div>
+          </footer>
+        </div>
+
+        {/* Resizer */}
+        <div
+          className="w-2 cursor-col-resize bg-gray-200 hover:bg-gray-300"
+          onMouseDown={handleMouseDown}
+        />
+
+        {/* Right Pane */}
+        <div className="flex-1 overflow-y-auto p-4">
+          {isLoading && !latestResponse && (
+            <div className="space-y-4">
+              {progress && (
+                <div className="rounded-lg border bg-white p-4 shadow-sm">
+                  <p className="text-sm font-medium text-gray-700">
+                    {progress.message}
+                  </p>
+                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-gray-200">
+                    <div
+                      className="h-full bg-blue-500 transition-all duration-300"
+                      style={{ width: `${progress.progress}%` }}
+                    />
+                  </div>
+                  <p className="mt-1 text-xs text-gray-500 capitalize">
+                    {progress.stage.replace(/-/g, " ")}
+                  </p>
+                </div>
+              )}
+              <Skeleton className="h-[400px] w-full" />
+              <div className="space-y-2">
+                <Skeleton className="h-4 w-3/4" />
+                <Skeleton className="h-4 w-1/2" />
+              </div>
+            </div>
+          )}
+          {latestResponse && <AssistantResponse response={latestResponse} />}
+          {!isLoading && !latestResponse && messages.length > 0 && (
+            <div className="flex h-full items-center justify-center text-center">
+              <div>
+                <h2 className="text-xl font-semibold text-gray-800">
+                  Analysis & Insights
+                </h2>
+                <p className="text-gray-600">
+                  Your generated charts, tables, and insights will appear here.
                 </p>
               </div>
             </div>
-          </div>
-        )}
-      </main>
-      <footer className="border-t bg-white p-4">
-        <div className="flex items-center gap-2">
-          <Input
-            value={inputValue}
-            onChange={(e) => setInputValue(e.target.value)}
-            onKeyDown={handleKeyPress}
-            placeholder="e.g., How did my campaigns perform last week?"
-            className="flex-1"
-            disabled={isLoading}
-          />
-          <Button
-            onClick={handleSend}
-            disabled={!inputValue.trim() || isLoading}
-          >
-            Send
-          </Button>
+          )}
         </div>
-      </footer>
+      </div>
     </div>
   );
 }
