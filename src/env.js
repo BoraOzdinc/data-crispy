@@ -17,6 +17,11 @@ export const env = createEnv({
     GOOGLE_CLOUD_PROJECT_ID: z.string(),
     GOOGLE_CREDENTIALS: z.string(),
     GOOGLE_GENERATIVE_AI_API_KEY: z.string(),
+    FIVETRAN_API_KEY: z.string(),
+    FIVETRAN_API_SECRET: z.string(),
+    FIVETRAN_GROUP_ID: z.string(),
+    FIVETRAN_REDIRECT_URI: z.string().optional(),
+    FIVETRAN_WEBHOOK_SECRET: z.string().optional(),
     NODE_ENV: z
       .enum(["development", "test", "production"])
       .default("development"),
@@ -43,6 +48,11 @@ export const env = createEnv({
     GOOGLE_CLOUD_PROJECT_ID: process.env.GOOGLE_CLOUD_PROJECT_ID,
     GOOGLE_CREDENTIALS: process.env.GOOGLE_CREDENTIALS,
     GOOGLE_GENERATIVE_AI_API_KEY: process.env.GOOGLE_GENERATIVE_AI_API_KEY,
+    FIVETRAN_API_KEY: process.env.FIVETRAN_API_KEY,
+    FIVETRAN_API_SECRET: process.env.FIVETRAN_API_SECRET,
+    FIVETRAN_GROUP_ID: process.env.FIVETRAN_GROUP_ID,
+    FIVETRAN_REDIRECT_URI: process.env.FIVETRAN_REDIRECT_URI,
+    FIVETRAN_WEBHOOK_SECRET: process.env.FIVETRAN_WEBHOOK_SECRET,
     NODE_ENV: process.env.NODE_ENV,
   },
   /**

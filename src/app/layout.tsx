@@ -3,14 +3,15 @@ import "~/styles/globals.css";
 import { type Metadata } from "next";
 import { Geist } from "next/font/google";
 
-import { TRPCReactProvider } from "~/trpc/react";
+import { AppSidebar } from "~/components/app-sidebar";
+import { Separator } from "~/components/ui/separator";
 import {
   SidebarInset,
   SidebarProvider,
   SidebarTrigger,
 } from "~/components/ui/sidebar";
-import { AppSidebar } from "~/components/app-sidebar";
-import { Separator } from "~/components/ui/separator";
+import { Toaster } from "~/components/ui/sonner";
+import { TRPCReactProvider } from "~/trpc/react";
 
 export const metadata: Metadata = {
   title: "Create T3 App",
@@ -50,6 +51,7 @@ export default function RootLayout({
             </SidebarInset>
           </SidebarProvider>
         </TRPCReactProvider>
+        <Toaster />
       </body>
     </html>
   );

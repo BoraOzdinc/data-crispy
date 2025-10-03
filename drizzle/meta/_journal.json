@@ -29,6 +29,20 @@
       "when": 1759400419438,
       "tag": "0003_clumsy_morlocks",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1759478862505,
+      "tag": "0004_lush_wolf_cub",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1759481594622,
+      "tag": "0005_kind_boomer",
+      "breakpoints": true
     }
   ]
 }

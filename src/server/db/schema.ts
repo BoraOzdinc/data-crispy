@@ -104,6 +104,7 @@ export const connections = createTable("connection", (d) => ({
   syncState: d.varchar({ length: 50 }),
   updateState: d.varchar({ length: 50 }),
   schemaStatus: d.varchar({ length: 50 }),
+  succeededAt: d.timestamp({ mode: "date", withTimezone: true }),
 }));
 
 export type Connection = InferSelectModel<typeof connections>;
