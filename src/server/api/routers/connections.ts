@@ -125,40 +125,12 @@ export const connectionsRouter = createTRPCRouter({
                 throw new Error(`Failed to trigger sync: ${errorData.message ?? response.statusText}`);
             }
 
-            // Fetch updated status after triggering sync
-            const statusResponse = await fetch(
-                `https://api.fivetran.com/v1/connections/${connection.fivetranConnectionId}`,
-                {
-                    headers: {
-                        'Authorization': `Basic ${Buffer.from(`${apiKey}:${apiSecret}`).toString('base64')}`,
-                    },
-                }
-            );
-
-            if (statusResponse.ok) {
-                const statusData = await statusResponse.json() as {
-                    data: {
-                        succeeded_at: string;
-                        status: {
-                            setup_state: string;
-                            sync_state: string;
-                            update_state: string;
-                            schema_status?: string;
-                        };
-                    };
-                };
-
-                // Update status in database
-                await ctx.db.update(connections)
-                    .set({
-                        setupState: statusData.data.status.setup_state,
-                        syncState: statusData.data.status.sync_state,
-                        updateState: statusData.data.status.update_state,
-                        schemaStatus: statusData.data.status.schema_status,
-                        succeededAt: new Date(statusData.data.succeeded_at),
-                    })
-                    .where(eq(connections.id, input.connectionId));
-            }
+            // Update sync state to syncing immediately without fetching from Fivetran
+            await ctx.db.update(connections)
+                .set({
+                    syncState: "syncing",
+                })
+                .where(eq(connections.id, input.connectionId));
 
             return { success: true, message: 'Sync triggered successfully' };
         }),

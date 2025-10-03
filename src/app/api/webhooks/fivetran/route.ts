@@ -98,18 +98,6 @@ export async function POST(request: NextRequest) {
                 { status: 200 }
             );
         }
-        // Verify the webhook secret
-        const webhookSecret = process.env.FIVETRAN_WEBHOOK_SECRET;
-        console.log(payload);
-
-        /* if (webhookSecret && payload.secret !== webhookSecret) {
-            console.error("Invalid webhook secret");
-            return NextResponse.json(
-                { error: "Unauthorized" },
-                { status: 401 }
-            );
-        } */
-
         // Only process sync_end events
         if (payload.event !== "sync_end") {
             console.log(`Ignoring event type: ${payload.event}`);

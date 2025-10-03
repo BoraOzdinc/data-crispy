@@ -104,7 +104,6 @@ const ConnectorCard = ({
     connectionData?.status.setup_state === "connected" &&
     connectionData?.status.schema_status === "ready" &&
     connectionData?.status.sync_state === "scheduled";
-  console.log(canSync);
 
   // Check if currently syncing from API status
   const isSyncingFromStatus = connectionData?.status.sync_state === "syncing";
@@ -274,7 +273,10 @@ export default function Connections() {
   const [searchQuery, setSearchQuery] = useState("");
   const [refreshingStatus, setRefreshingStatus] = useState(false);
 
-  const { data: connectionList = [] } = api.connections.list.useQuery();
+  const { data: connectionList = [] } = api.connections.list.useQuery(
+    undefined,
+    { refetchInterval: 10000 },
+  );
 
   // Use custom mutation hooks with toasts
   const createConnection = useCreateConnection();
