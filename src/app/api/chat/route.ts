@@ -1605,6 +1605,35 @@ function choosePreferredSummary(summaries: SourceSummary[]): SourceSummary {
     });
 }
 
+// New helper function to build contextual question
+function buildContextualQuestion(context: {
+    currentQuestion: string;
+    previousQuestions: string[];
+    previousInsight?: { data: Record<string, unknown>[]; query: string; };
+}): string {
+    if (context.previousQuestions.length === 0) {
+        return context.currentQuestion;
+    }
+
+    let contextualPrompt = "**CONVERSATION CONTEXT:**\n";
+
+    // Add previous questions for context
+    context.previousQuestions.slice(-3).forEach((prevQ, index) => {
+        contextualPrompt += `Previous Question ${index + 1}: "${prevQ}"\n`;
+    });
+
+    // Add info about previous data if available
+    if (context.previousInsight) {
+        contextualPrompt += `\nPrevious Analysis: Found ${context.previousInsight.data.length} rows of data\n`;
+        contextualPrompt += `Previous Query Context: ${context.previousInsight.query.slice(0, 200)}...\n`;
+    }
+
+    contextualPrompt += `\n**CURRENT QUESTION:** "${context.currentQuestion}"\n\n`;
+    contextualPrompt += "Please generate a query that answers the current question while being aware of the conversation context above.";
+
+    return contextualPrompt;
+}
+
 function refineAggregatedResults(
     question: string,
     results: AggregatedResults,
@@ -1774,12 +1803,36 @@ async function discoverSchemas(bigquery: BigQuery, schemas: string[], projectId:
     return results.filter(s => s.schemas.length > 0);
 }
 
-async function generateSQL(genAI: GoogleGenerativeAI, question: string, sourceSchemas: { source: string; schemas: TableSchema[] }[], projectId: string) {
+async function generateSQL(
+    genAI: GoogleGenerativeAI,
+    question: string,
+    sourceSchemas: { source: string; schemas: TableSchema[] }[],
+    projectId: string,
+    conversationContext?: {
+        currentQuestion: string;
+        previousQuestions: string[];
+        previousInsight?: {
+            data: Record<string, unknown>[];
+            query: string;
+        };
+    }
+) {
     const sqlPromises = sourceSchemas.map(async ({ source: schemaName, schemas }) => {
         try {
-            // Use LangChain for SQL generation with fallback
+            // Enhanced context for SQL generation
+            const contextualQuestion = conversationContext ?
+                buildContextualQuestion(conversationContext) : question;
+
+            console.log(`[SQL Generation] For ${schemaName}:`, {
+                originalQuestion: question,
+                hasContext: !!conversationContext,
+                previousQuestions: conversationContext?.previousQuestions.length ?? 0,
+                usingContextualQuestion: !!conversationContext,
+            });
+
+            // Use LangChain for SQL generation with enhanced context
             const rawSql = await sqlGenerator.generateSQL(
-                question,
+                contextualQuestion, // Pass enhanced question with context
                 schemas,
                 projectId,
                 schemaName,
@@ -2235,10 +2288,16 @@ export async function POST(request: Request) {
                         });
                         return;
                     }
+
+                    console.log('[AskPipeline] Context insufficient for existing data, falling back to context-aware new queries', {
+                        reason: contextualResponse.reasoning,
+                        previousQuestions: conversationContext.recentMessages.length,
+                        hasPreviousData: !!conversationContext.lastInsight,
+                    });
                 }
 
-                // Continue with original pipeline if not contextual or requires new query
-                progressStream.sendProgress('initialization', 'Starting analysis...', 5);
+                // Continue with original pipeline WITH conversation context awareness
+                progressStream.sendProgress('initialization', 'Starting enhanced analysis with conversation context...', 5);
 
                 const { allConnections, connectionsBySchema } = await getUserConnections(db, userId);
                 progressStream.sendProgress('connections', 'Loading your data connections...', 10);
@@ -2280,8 +2339,35 @@ export async function POST(request: Request) {
                     throw new ValidationError("No schema information could be found for the selected data sources.");
                 }
 
-                progressStream.sendProgress('query-generation', 'Generating optimized queries...', 50);
-                const sqlQueries = await generateSQL(genAI, message, validSourceSchemas, env.GOOGLE_CLOUD_PROJECT_ID);
+                progressStream.sendProgress('query-generation', 'Generating context-aware queries...', 50);
+
+                // Build conversation context for SQL generation if we have context
+                const queryGenerationContext = isContextual && conversationContext ? {
+                    currentQuestion: message,
+                    previousQuestions: conversationContext.recentMessages
+                        .filter(msg => msg.role === 'user')
+                        .map(msg => msg.content)
+                        .slice(-3), // Last 3 user questions
+                    previousInsight: conversationContext.lastInsight ? {
+                        data: conversationContext.lastInsight.data,
+                        query: conversationContext.lastInsight.query ?? '',
+                    } : undefined,
+                } : undefined;
+
+                console.log('[AskPipeline] Query generation context:', {
+                    hasContext: !!queryGenerationContext,
+                    currentQuestion: message.slice(0, 100),
+                    previousQuestionsCount: queryGenerationContext?.previousQuestions.length ?? 0,
+                    hasPreviousInsight: !!queryGenerationContext?.previousInsight,
+                });
+
+                const sqlQueries = await generateSQL(
+                    genAI,
+                    message,
+                    validSourceSchemas,
+                    env.GOOGLE_CLOUD_PROJECT_ID,
+                    queryGenerationContext // Pass conversation context for enhanced generation
+                );
                 console.log("[AskPipeline] Generated SQL queries", {
                     totalQueries: sqlQueries.length,
                     sources: sqlQueries.map((query) => query.source),
