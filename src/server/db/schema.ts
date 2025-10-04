@@ -157,12 +157,14 @@ export const messages = createTable(
       .varchar({ length: 255 })
       .notNull()
       .references(() => chats.id, { onDelete: "cascade" }),
-    role: d.varchar({ length: 50 }).notNull(), // 'user' or 'assistant'
+    role: d.varchar({ length: 50 }).notNull(), // 'user' | 'assistant' | 'system'
     content: d.text().notNull(),
     streamdown: d.text(),
     data: d.jsonb(), // For storing the query results
     query: d.text(), // For storing the executed SQL query
     sourceResults: d.jsonb(), // For storing source information
+    contextUsed: d.jsonb(), // What previous context was used
+    isContextual: d.boolean().default(false), // Whether this was a follow-up question
     createdAt: d
       .timestamp({ mode: "date", withTimezone: true })
       .default(sql`CURRENT_TIMESTAMP`)

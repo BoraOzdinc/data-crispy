@@ -8,6 +8,8 @@ import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { Parser } from "node-sql-parser";
 import { env } from "~/env";
+import { ContextualResponseGenerator } from "~/lib/contextual-response";
+import { conversationMemory } from "~/lib/conversation-memory";
 import { auth } from "~/server/auth";
 import { db } from "~/server/db";
 import { chats, connections, messages, type Connection } from "~/server/db/schema";
@@ -71,9 +73,6 @@ type KpiBlock = { type: 'kpi'; content: { title: string; value: number | string;
 type TableBlock = { type: 'table'; content: { title?: string; headers: string[]; rows: (string | number)[][] } };
 type ChartBlock = { type: 'chart'; content: { title?: string; chartType: 'bar' | 'line' | 'pie' | 'doughnut'; data: any } };
 export type InsightBlock = TextBlock | KpiBlock | TableBlock | ChartBlock;
-
-const SCHEMA_CACHE_TTL = 5 * 60 * 1000;
-const schemaCache = new Map<string, { schemas: TableSchema[]; timestamp: number }>();
 
 class PipelineError extends Error {
     constructor(public message: string, public code: string, public recoverable = false) { super(message); this.name = 'PipelineError'; }
@@ -417,9 +416,7 @@ class ReliableSQLGenerator {
     private fastModel: ChatGoogleGenerativeAI;
     private examples: SQLExample[];
     private outputParser: StringOutputParser;
-    private sqlCache = new Map<string, { sql: string; timestamp: number }>();
     private rateLimitTracker: { requests: number; resetTime: number } = { requests: 0, resetTime: Date.now() + 60000 };
-    private readonly CACHE_TTL = 30 * 60 * 1000; // 30 minutes
     private readonly MAX_REQUESTS_PER_MINUTE = 15; // Conservative limit
 
     constructor() {
@@ -468,11 +465,6 @@ class ReliableSQLGenerator {
 
     private incrementRateLimit(): void {
         this.rateLimitTracker.requests++;
-    }
-
-    private generateCacheKey(question: string, schemaName: string, schemas: TableSchema[]): string {
-        const schemaHash = schemas.map(s => `${s.tableName}:${s.columns.length}`).join('|');
-        return `${question.toLowerCase().trim()}:${schemaName}:${schemaHash}`;
     }
 
     private async waitForRateLimit(): Promise<void> {
@@ -622,14 +614,6 @@ JSON:`);
         console.log(`[LangChain] Generating SQL for question: "${question}" with schema: ${schemaName}`);
         console.log(`[LangChain] Available tables:`, schemas.map(s => s.tableName));
 
-        // Check cache first
-        const cacheKey = this.generateCacheKey(question, schemaName, schemas);
-        const cached = this.sqlCache.get(cacheKey);
-        if (cached && Date.now() - cached.timestamp < this.CACHE_TTL) {
-            console.log(`[Cache] Using cached SQL for similar query`);
-            return cached.sql;
-        }
-
         // Check rate limits
         if (!this.checkRateLimit()) {
             console.warn(`[RateLimit] Rate limit reached, waiting...`);
@@ -653,9 +637,6 @@ JSON:`);
             console.log(`[LangChain] SQL generated successfully on first attempt with ${modelName}`);
 
             const sql = this.extractSQL(result);
-
-            // Cache successful result
-            this.sqlCache.set(cacheKey, { sql, timestamp: Date.now() });
 
             return sql;
         } catch (error) {
@@ -902,9 +883,6 @@ class QueryResultValidator {
     private readonly ANOMALY_MULTIPLIER = 10;
     private readonly RANGE_DEVIATION_THRESHOLD = 2;
 
-    // Cache for historical statistics per schema/query pattern
-    private statsCache = new Map<string, HistoricalStats>();
-
     validateResults(
         results: Record<string, unknown>[],
         context: {
@@ -955,11 +933,6 @@ class QueryResultValidator {
         // 6. Context-Based Validation
         const contextValidation = this.validateContextRelevance(results, context.question);
         warnings.push(...contextValidation.warnings);
-
-        // Update historical stats for future validations
-        if (warnings.length === 0 || severity === 'low') {
-            this.updateHistoricalStats(context.schemaName, results);
-        }
 
         return {
             isValid: warnings.length === 0,
@@ -1256,59 +1229,8 @@ class QueryResultValidator {
         return { warnings };
     }
 
-    private updateHistoricalStats(
-        schemaName: string,
-        results: Record<string, unknown>[]
-    ): void {
-        if (results.length === 0) return;
-
-        const existingStats = this.statsCache.get(schemaName);
-
-        // Calculate typical ranges for numeric fields
-        const typicalRanges = new Map<string, [number, number]>();
-        const sampleRow = results[0]!;
-
-        for (const field of Object.keys(sampleRow)) {
-            const values = results
-                .map(r => r[field])
-                .filter((v): v is number => typeof v === 'number' && !isNaN(v));
-
-            if (values.length > 0) {
-                const min = Math.min(...values);
-                const max = Math.max(...values);
-                typicalRanges.set(field, [min, max]);
-            }
-        }
-
-        // Update or create historical stats
-        const newStats: HistoricalStats = {
-            avgRowCount: existingStats
-                ? (existingStats.avgRowCount * 0.7 + results.length * 0.3) // Exponential moving average
-                : results.length,
-            typicalRanges,
-            lastUpdated: Date.now(),
-        };
-
-        this.statsCache.set(schemaName, newStats);
-    }
-
     getHistoricalStats(schemaName: string): HistoricalStats | undefined {
-        const stats = this.statsCache.get(schemaName);
-
-        // Return stats only if they're not too old (7 days)
-        if (stats && Date.now() - stats.lastUpdated < 7 * 24 * 60 * 60 * 1000) {
-            return stats;
-        }
-
         return undefined;
-    }
-
-    clearHistoricalStats(schemaName?: string): void {
-        if (schemaName) {
-            this.statsCache.delete(schemaName);
-        } else {
-            this.statsCache.clear();
-        }
     }
 }
 
@@ -1329,7 +1251,6 @@ interface QueryPlanResult {
         processedGB: number;
         billedGB: number;
         isFullTableScan: boolean;
-        cachingEnabled: boolean;
     };
 }
 
@@ -1398,12 +1319,6 @@ class QueryPlanAnalyzer {
                 );
             }
 
-            // Check if result caching is enabled
-            const cachingEnabled = stats.cacheHit === true;
-            if (cachingEnabled) {
-                warnings.push('✅ Query results may be served from cache (no cost)');
-            }
-
             // Determine if query should execute
             const shouldExecute = estimatedBytes < this.MAX_BYTES_THRESHOLD;
 
@@ -1425,7 +1340,6 @@ class QueryPlanAnalyzer {
                     processedGB,
                     billedGB,
                     isFullTableScan,
-                    cachingEnabled,
                 },
             };
         } catch (error) {
@@ -1504,14 +1418,10 @@ class QueryPlanAnalyzer {
             return `Cost: $${result.estimatedCost.toFixed(4)}`;
         }
 
-        const { processedGB, billedGB, isFullTableScan, cachingEnabled } = result.analysis;
+        const { processedGB, billedGB, isFullTableScan } = result.analysis;
 
         let summary = `Processing ${processedGB.toFixed(2)} GB (billed: ${billedGB.toFixed(2)} GB) `;
         summary += `→ $${result.estimatedCost.toFixed(4)}`;
-
-        if (cachingEnabled) {
-            summary += ' (cached, no cost)';
-        }
 
         if (isFullTableScan) {
             summary += ' ⚠️ Full table scan';
@@ -1855,16 +1765,13 @@ async function assessDataVolume(bigquery: BigQuery, schemas: string[], projectId
     return results.filter(r => r.hasData).map(r => r.schemaName);
 }
 
-async function discoverAndCacheSchemas(bigquery: BigQuery, schemas: string[], projectId: string) {
-    const uncachedSchemas = schemas.filter(s => !schemaCache.has(s) || (Date.now() - schemaCache.get(s)!.timestamp) > SCHEMA_CACHE_TTL);
-    if (uncachedSchemas.length > 0) {
-        const schemaPromises = uncachedSchemas.map(async (schemaName) => {
-            const tableSchemas = await getTableSchemas(bigquery, schemaName, projectId);
-            schemaCache.set(schemaName, { schemas: tableSchemas, timestamp: Date.now() });
-        });
-        await Promise.all(schemaPromises);
-    }
-    return schemas.map(schemaName => ({ source: schemaName, schemas: schemaCache.get(schemaName)!.schemas })).filter(s => s.schemas.length > 0);
+async function discoverSchemas(bigquery: BigQuery, schemas: string[], projectId: string) {
+    const schemaPromises = schemas.map(async (schemaName) => {
+        const tableSchemas = await getTableSchemas(bigquery, schemaName, projectId);
+        return { source: schemaName, schemas: tableSchemas };
+    });
+    const results = await Promise.all(schemaPromises);
+    return results.filter(s => s.schemas.length > 0);
 }
 
 async function generateSQL(genAI: GoogleGenerativeAI, question: string, sourceSchemas: { source: string; schemas: TableSchema[] }[], projectId: string) {
@@ -2259,6 +2166,78 @@ export async function POST(request: Request) {
         void (async () => {
             try {
                 console.log("[AskPipeline] Starting pipeline", { userId, messagePreview: message.slice(0, 80), chatId: currentChatId });
+
+                // NEW: Get conversation context
+                progressStream.sendProgress('context-analysis', 'Analyzing conversation context...', 3);
+                const conversationContext = await conversationMemory.getConversationContext(currentChatId);
+                const isContextual = await conversationMemory.isContextualQuestion(message, conversationContext);
+
+                console.log("[AskPipeline] Context analysis", {
+                    isContextual,
+                    hasRecentMessages: conversationContext.recentMessages.length > 0,
+                    hasLastInsight: !!conversationContext.lastInsight,
+                });
+
+                // NEW: Try to answer with existing context first
+                if (isContextual && conversationContext.lastInsight) {
+                    progressStream.sendProgress('contextual-response', 'Generating response from previous insights...', 15);
+
+                    if (!env.GOOGLE_GENERATIVE_AI_API_KEY) {
+                        throw new Error("GEMINI_API_KEY environment variable is not set.");
+                    }
+                    const genAI = new GoogleGenerativeAI(env.GOOGLE_GENERATIVE_AI_API_KEY);
+                    const contextualGenerator = new ContextualResponseGenerator(genAI);
+
+                    const contextualResponse = await contextualGenerator.generateContextualResponse(
+                        message,
+                        conversationContext
+                    );
+
+                    if (!contextualResponse.requiresNewQuery) {
+                        console.log("[AskPipeline] Answered using conversation context, generating rich insights...");
+
+                        // Use generateStructuredInsights with existing data for richer contextual responses
+                        progressStream.sendProgress('contextual-insights', 'Creating visualizations from existing data...', 50);
+                        
+                        const contextualInsights = await generateStructuredInsights(
+                            genAI,
+                            message,
+                            conversationContext.lastInsight.data,
+                            conversationContext.lastInsight.sourceResults
+                                .map((sr: Record<string, unknown>) => (sr.serviceName as string) ?? (sr.source as string))
+                                .join(', '),
+                            [], // No table schemas needed for contextual analysis
+                            'Contextual Data Analysis',
+                            'a Data Analyst specializing in follow-up analysis'
+                        );
+
+                        const contextualStreamdown = convertInsightsToStreamdown(contextualInsights);
+
+                        // Save contextual message to database
+                        await db.insert(messages).values({
+                            chatId: currentChatId,
+                            role: 'assistant',
+                            content: message,
+                            streamdown: contextualStreamdown,
+                            data: conversationContext.lastInsight.data,
+                            isContextual: true,
+                            contextUsed: conversationContext.lastInsight,
+                        });
+
+                        // Send contextual result with rich insights
+                        progressStream.sendResult({
+                            chatId: currentChatId,
+                            streamdown: contextualStreamdown,
+                            insights: contextualInsights,
+                            data: conversationContext.lastInsight.data,
+                            isContextual: true,
+                            contextUsed: true,
+                        });
+                        return;
+                    }
+                }
+
+                // Continue with original pipeline if not contextual or requires new query
                 progressStream.sendProgress('initialization', 'Starting analysis...', 5);
 
                 const { allConnections, connectionsBySchema } = await getUserConnections(db, userId);
@@ -2290,7 +2269,7 @@ export async function POST(request: Request) {
                     throw new ValidationError("The relevant data sources are connected but contain no data.");
                 }
 
-                const validSourceSchemas = await discoverAndCacheSchemas(bigquery, schemasWithData, env.GOOGLE_CLOUD_PROJECT_ID);
+                const validSourceSchemas = await discoverSchemas(bigquery, schemasWithData, env.GOOGLE_CLOUD_PROJECT_ID);
                 console.log("[AskPipeline] Discovered schema details", {
                     sources: validSourceSchemas.map(({ source, schemas }) => ({
                         source,
@@ -2415,6 +2394,8 @@ export async function POST(request: Request) {
                     data: aggregatedResults.combinedData,
                     query: queryString,
                     sourceResults: sourceResultsWithServiceName,
+                    isContextual: isContextual,
+                    contextUsed: isContextual ? conversationContext.lastInsight : null,
                 });
 
                 // Send final result
@@ -2431,6 +2412,7 @@ export async function POST(request: Request) {
                         severity: validationResult.severity,
                         recommendations: validationResult.recommendations,
                     },
+                    isContextual,
                 });
 
             } catch (error) {
