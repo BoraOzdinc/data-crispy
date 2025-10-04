@@ -2198,7 +2198,7 @@ export async function POST(request: Request) {
 
                         // Use generateStructuredInsights with existing data for richer contextual responses
                         progressStream.sendProgress('contextual-insights', 'Creating visualizations from existing data...', 50);
-                        
+
                         const contextualInsights = await generateStructuredInsights(
                             genAI,
                             message,
