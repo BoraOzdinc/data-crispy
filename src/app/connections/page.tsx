@@ -1,10 +1,8 @@
 "use client";
 
 import { Check, Loader2, RefreshCw, Search, Trash2 } from "lucide-react";
+import Image from "next/image";
 import { useState } from "react";
-import { DiGoogleAnalytics } from "react-icons/di";
-import { FaFacebookF, FaLinkedin, FaTwitter } from "react-icons/fa";
-import { SiPosthog } from "react-icons/si";
 import { Button } from "~/components/ui/button";
 import { Card } from "~/components/ui/card";
 import {
@@ -24,51 +22,11 @@ import {
   useRefreshStatus,
   useSyncConnection,
 } from "./utils/mutations";
-const sources = [
-  {
-    id: "google_analytics_4",
-    name: "Google Analytics 4",
-    description: "Track website traffic and user behavior.",
-    logo: DiGoogleAnalytics,
-    serviceName: "google_analytics_4",
-    tier: "free",
-  },
-  {
-    id: "linkedin_company_pages",
-    name: "LinkedIn Ads",
-    description: "Analyze ad spend and performance.",
-    logo: FaLinkedin,
-    serviceName: "linkedin_company_pages",
-    tier: "free",
-  },
-  {
-    id: "facebook_ads",
-    name: "Facebook Ads",
-    description: "Monitor campaign results and audience data.",
-    logo: FaFacebookF,
-    serviceName: "facebook_ads",
-    tier: "free",
-  },
-  {
-    id: "twitter_ads",
-    name: "Twitter Ads",
-    description: "Track social media advertising performance.",
-    logo: FaTwitter,
-    serviceName: "twitter_ads",
-    tier: "free",
-  },
-  {
-    id: "posthog",
-    name: "PostHog",
-    description: "Product analytics and feature management.",
-    logo: SiPosthog,
-    serviceName: "posthog",
-    tier: "free",
-  },
-];
+
+type ConnectorType = RouterOutputs["connections"]["getConnectorTypes"][0];
 
 interface ConnectorCardProps {
-  connector: (typeof sources)[0];
+  connector: ConnectorType;
   isConnected: boolean;
   isAuthenticating: boolean;
   onConnect: () => void;
@@ -152,10 +110,18 @@ const ConnectorCard = ({
             <Trash2 className="h-4 w-4" />
           </Button>
         )}
-        <connector.logo className="h-10 w-10" />
+        <div className="flex h-10 w-10 items-center justify-center">
+          <Image
+            src={connector.iconUrl}
+            alt={`${connector.name} logo`}
+            width={32}
+            height={32}
+            className="object-contain"
+          />
+        </div>
         <h3 className="text-center text-lg font-semibold">{connector.name}</h3>
         <p className="text-center text-sm text-gray-600">
-          {connector.description}
+          {connector.description ?? "Connect to sync your data"}
         </p>
         {isIncomplete && (
           <div className="flex items-center gap-2 text-xs text-amber-600">
@@ -278,6 +244,9 @@ export default function Connections() {
     { refetchInterval: 10000 },
   );
 
+  const { data: connectorTypes = [] } =
+    api.connections.getConnectorTypes.useQuery();
+
   // Use custom mutation hooks with toasts
   const createConnection = useCreateConnection();
   const syncConnection = useSyncConnection();
@@ -286,8 +255,8 @@ export default function Connections() {
   const refreshStatus = useRefreshStatus();
   const syncAll = api.connections.syncConnections.useMutation();
 
-  const handleConnect = (serviceName: string) => {
-    createConnection.mutate({ serviceName });
+  const handleConnect = (connectorId: string) => {
+    createConnection.mutate({ serviceName: connectorId });
   };
 
   const handleSync = (connectionId: string) => {
@@ -324,26 +293,28 @@ export default function Connections() {
     await syncAll.mutateAsync();
   };
 
-  const filteredSources = sources.filter(
+  const filteredSources = connectorTypes.filter(
     (source) =>
       source.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      source.description.toLowerCase().includes(searchQuery.toLowerCase()),
+      (source.description?.toLowerCase() ?? "").includes(
+        searchQuery.toLowerCase(),
+      ),
   );
 
   const connectedSources = filteredSources.filter((source) =>
-    connectionList.some((conn) => conn.serviceName === source.serviceName),
+    connectionList.some((conn) => conn.serviceName === source.id),
   );
 
   const recommendedSources = filteredSources.filter(
     (source) =>
-      source.tier === "free" &&
-      !connectionList.some((conn) => conn.serviceName === source.serviceName),
+      source.connectorClass === "lite" &&
+      !connectionList.some((conn) => conn.serviceName === source.id),
   );
 
   const paidSources = filteredSources.filter(
     (source) =>
-      source.tier === "paid" &&
-      !connectionList.some((conn) => conn.serviceName === source.serviceName),
+      source.connectorClass === "standard" &&
+      !connectionList.some((conn) => conn.serviceName === source.id),
   );
 
   return (
@@ -400,7 +371,7 @@ export default function Connections() {
             <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
               {connectedSources.map((source) => {
                 const connectionData = connectionList.find(
-                  (conn) => conn.serviceName === source.serviceName,
+                  (conn) => conn.serviceName === source.id,
                 );
                 return (
                   <ConnectorCard
@@ -435,10 +406,9 @@ export default function Connections() {
                   isConnected={false}
                   isAuthenticating={
                     createConnection.isPending &&
-                    createConnection.variables?.serviceName ===
-                      source.serviceName
+                    createConnection.variables?.serviceName === source.id
                   }
-                  onConnect={() => handleConnect(source.serviceName)}
+                  onConnect={() => handleConnect(source.id)}
                 />
               ))}
             </div>
@@ -457,10 +427,9 @@ export default function Connections() {
                   isConnected={false}
                   isAuthenticating={
                     createConnection.isPending &&
-                    createConnection.variables?.serviceName ===
-                      source.serviceName
+                    createConnection.variables?.serviceName === source.id
                   }
-                  onConnect={() => handleConnect(source.serviceName)}
+                  onConnect={() => handleConnect(source.id)}
                 />
               ))}
             </div>
