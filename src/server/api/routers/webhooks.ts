@@ -1,0 +1,102 @@
+import { eq } from "drizzle-orm";
+import { z } from "zod";
+import {
+    createCallerFactory,
+    createTRPCRouter,
+    publicProcedure,
+} from "~/server/api/trpc";
+import { connections } from "~/server/db/schema";
+import { connectionsRouter } from "./connections";
+
+const FivetranWebhookPayloadSchema = z.object({
+    event: z.string(),
+    created: z.string(),
+    connector_type: z.string(),
+    connector_id: z.string(),
+    connector_name: z.string(),
+    sync_id: z.string(),
+    destination_group_id: z.string(),
+    secret: z.string(),
+    data: z.object({
+        status: z.string(),
+    }),
+});
+
+export const webhooksRouter = createTRPCRouter({
+    fivetran: publicProcedure
+        .input(FivetranWebhookPayloadSchema)
+        .mutation(async ({ ctx, input: payload }) => {
+            // Only process sync_end events
+            if (payload.event === "test_event") {
+                console.log(`test event detected: ${payload.event}`);
+                return {
+                    success: true,
+                    message: "Event type not processed",
+                };
+            }
+
+            // Only process sync_end events
+            if (payload.event !== "sync_end") {
+                console.log(`Ignoring event type: ${payload.event}`);
+                return {
+                    success: true,
+                    message: "Event type not processed",
+                };
+            }
+
+            // Find the connection by Fivetran connector ID first
+            const connection = await ctx.db.query.connections.findFirst({
+                where: eq(connections.fivetranConnectionId, payload.connector_id),
+            });
+
+            if (!connection) {
+                console.error(`Connection not found for connector ID: ${payload.connector_id}`);
+                throw new Error(`Connection not found for connector ID: ${payload.connector_id}`);
+            }
+
+            // Create TRPC context for server-side call
+            const webhookCtx = {
+                db: ctx.db,
+                session: {
+                    user: {
+                        id: connection.userId,
+                        name: null,
+                        email: "",
+                        image: null
+                    },
+                    expires: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+                },
+                headers: new Headers()
+            };
+
+            // Use server-side TRPC caller
+            const caller = createCallerFactory(connectionsRouter)(webhookCtx);
+
+            // Process in background to avoid webhook timeout
+            caller.refreshStatus({ connectionId: connection.id }).catch((error: unknown) => {
+                console.error("Failed to refresh connection status:", {
+                    connectorId: payload.connector_id,
+                    connectionId: connection.id,
+                    error: error instanceof Error ? error.message : String(error)
+                });
+            });
+
+            console.log(`Accepted sync_end event for connector: ${payload.connector_id}, connection: ${connection.id}`);
+
+            return {
+                success: true,
+                message: "Webhook received and processing in background",
+                connector_id: payload.connector_id,
+                connection_id: connection.id,
+            };
+        }),
+
+    // Health check endpoint
+    health: publicProcedure
+        .query(() => {
+            return {
+                message: "Fivetran webhook endpoint is active",
+                timestamp: new Date().toISOString(),
+            };
+        }),
+});
