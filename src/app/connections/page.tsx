@@ -326,7 +326,7 @@ export default function Connections() {
             <h1 className="mb-2 text-3xl font-bold">Manage Connectors</h1>
             <p className="text-gray-600">Add or manage your data sources.</p>
           </div>
-          <Button
+          {/* <Button
             variant="outline"
             size="default"
             onClick={() => void handleSyncAll()}
@@ -337,7 +337,7 @@ export default function Connections() {
               className={`h-4 w-4 ${refreshingStatus ? "animate-spin" : ""}`}
             />
             Sync All
-          </Button>
+          </Button> */}
           <Button
             variant="outline"
             size="default"
