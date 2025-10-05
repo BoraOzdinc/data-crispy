@@ -10,16 +10,16 @@ import { connectionsRouter } from "./connections";
 
 const FivetranWebhookPayloadSchema = z.object({
     event: z.string(),
-    created: z.string(),
-    connector_type: z.string(),
-    connector_id: z.string(),
-    connector_name: z.string(),
-    sync_id: z.string(),
-    destination_group_id: z.string(),
-    secret: z.string(),
+    created: z.string().optional(),
+    connector_type: z.string().optional(),
+    connector_id: z.string().optional(),
+    connector_name: z.string().optional(),
+    sync_id: z.string().optional(),
+    destination_group_id: z.string().optional(),
+    secret: z.string().optional(),
     data: z.object({
         status: z.string(),
-    }),
+    }).optional(),
 });
 
 export const webhooksRouter = createTRPCRouter({
@@ -42,6 +42,12 @@ export const webhooksRouter = createTRPCRouter({
                     success: true,
                     message: "Event type not processed",
                 };
+            }
+
+            // For sync_end events, connector_id is required
+            if (!payload.connector_id) {
+                console.error("connector_id is required for sync_end events");
+                throw new Error("connector_id is required for sync_end events");
             }
 
             // Find the connection by Fivetran connector ID first
