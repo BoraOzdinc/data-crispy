@@ -178,3 +178,79 @@ export type Message = InferSelectModel<typeof messages>;
 export const messagesRelations = relations(messages, ({ one }) => ({
   chat: one(chats, { fields: [messages.chatId], references: [chats.id] }),
 }));
+
+// Connector Types Schema
+export const connectorTypes = createTable("connector_type", (d) => ({
+  id: d.varchar({ length: 255 }).notNull().primaryKey(),
+  name: d.varchar({ length: 255 }).notNull(),
+  type: d.varchar({ length: 100 }).notNull(), // Database, Engineering, Events, etc.
+  description: d.text(),
+  iconUrl: d.varchar({ length: 500 }).notNull(),
+  linkToDocs: d.varchar({ length: 500 }).notNull(),
+  connectorClass: d.varchar({ length: 50 }).notNull(), // lite or standard
+  linkToErd: d.varchar({ length: 500 }),
+  serviceStatus: d.varchar({ length: 50 }).notNull(), // beta, general_availability, private_preview
+  serviceStatusUpdatedAt: d.timestamp({ mode: "date", withTimezone: true }).notNull(),
+  createdAt: d
+    .timestamp({ mode: "date", withTimezone: true })
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull(),
+  updatedAt: d
+    .timestamp({ mode: "date", withTimezone: true })
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull(),
+}));
+
+export type ConnectorType = InferSelectModel<typeof connectorTypes>;
+
+export const connectorTypeIcons = createTable("connector_type_icon", (d) => ({
+  id: d
+    .varchar({ length: 255 })
+    .notNull()
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  connectorTypeId: d
+    .varchar({ length: 255 })
+    .notNull()
+    .references(() => connectorTypes.id, { onDelete: "cascade" }),
+  iconUrl: d.varchar({ length: 500 }),
+  order: d.integer().notNull(),
+}));
+
+export type ConnectorTypeIcon = InferSelectModel<typeof connectorTypeIcons>;
+
+export const connectorTypeSupportedFeatures = createTable("connector_type_supported_feature", (d) => ({
+  id: d
+    .varchar({ length: 255 })
+    .notNull()
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  connectorTypeId: d
+    .varchar({ length: 255 })
+    .notNull()
+    .references(() => connectorTypes.id, { onDelete: "cascade" }),
+  featureId: d.varchar({ length: 100 }).notNull(), // API_CONFIGURABLE, AUTHORIZATION_VIA_API, etc.
+  notes: d.text().notNull(),
+}));
+
+export type ConnectorTypeSupportedFeature = InferSelectModel<typeof connectorTypeSupportedFeatures>;
+
+// Relations
+export const connectorTypesRelations = relations(connectorTypes, ({ many }) => ({
+  icons: many(connectorTypeIcons),
+  supportedFeatures: many(connectorTypeSupportedFeatures),
+}));
+
+export const connectorTypeIconsRelations = relations(connectorTypeIcons, ({ one }) => ({
+  connectorType: one(connectorTypes, {
+    fields: [connectorTypeIcons.connectorTypeId],
+    references: [connectorTypes.id]
+  }),
+}));
+
+export const connectorTypeSupportedFeaturesRelations = relations(connectorTypeSupportedFeatures, ({ one }) => ({
+  connectorType: one(connectorTypes, {
+    fields: [connectorTypeSupportedFeatures.connectorTypeId],
+    references: [connectorTypes.id]
+  }),
+}));

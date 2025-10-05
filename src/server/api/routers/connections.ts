@@ -1,10 +1,10 @@
-import { eq } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
     createTRPCRouter,
     protectedProcedure,
 } from "~/server/api/trpc";
-import { connections } from "~/server/db/schema";
+import { connections, connectorTypeIcons, connectorTypes, connectorTypeSupportedFeatures } from "~/server/db/schema";
 
 export const connectionsRouter = createTRPCRouter({
     list: protectedProcedure.query(async ({ ctx }) => {
@@ -25,6 +25,93 @@ export const connectionsRouter = createTRPCRouter({
             },
             last_synced: connection.succeededAt?.toISOString(),
         }));
+    }),
+
+    syncConnections: protectedProcedure.mutation(async ({ ctx }) => {
+        const apiKey = process.env.FIVETRAN_API_KEY!;
+        const apiSecret = process.env.FIVETRAN_API_SECRET!;
+
+        const connectorTypesResponse = await fetch(
+            `https://api.fivetran.com/public/connector-types`,
+            {
+                headers: {
+                    'Authorization': `Basic ${Buffer.from(`${apiKey}:${apiSecret}`).toString('base64')}`,
+                },
+            }
+        );
+
+        if (!connectorTypesResponse.ok) {
+            const errorData = await connectorTypesResponse.json() as { message?: string };
+            throw new Error(`Failed to fetch connector types: ${errorData.message ?? connectorTypesResponse.statusText}`);
+        }
+
+        const connectorTypesData = await connectorTypesResponse.json() as ConnectorTypes;
+
+        // Clear existing data
+        await ctx.db.delete(connectorTypeSupportedFeatures).where(sql`1=1`);
+        await ctx.db.delete(connectorTypeIcons).where(sql`1=1`);
+        await ctx.db.delete(connectorTypes).where(sql`1=1`);
+
+        // Insert connector types
+        for (const connector of connectorTypesData.data) {
+            // Insert main connector type
+            await ctx.db.insert(connectorTypes).values({
+                id: connector.id,
+                name: connector.name,
+                type: connector.type,
+                description: connector.description ?? null,
+                iconUrl: connector.icon_url,
+                linkToDocs: connector.link_to_docs,
+                connectorClass: connector.connector_class,
+                linkToErd: connector.link_to_erd ?? null,
+                serviceStatus: connector.service_status,
+                serviceStatusUpdatedAt: new Date(connector.service_status_updated_at),
+            });
+
+            // Insert icons
+            for (let i = 0; i < connector.icons.length; i++) {
+                const iconUrl = connector.icons[i];
+                if (iconUrl) {
+                    await ctx.db.insert(connectorTypeIcons).values({
+                        connectorTypeId: connector.id,
+                        iconUrl: iconUrl,
+                        order: i,
+                    });
+                }
+            }
+
+            // Insert supported features
+            for (const feature of connector.supported_features) {
+                await ctx.db.insert(connectorTypeSupportedFeatures).values({
+                    connectorTypeId: connector.id,
+                    featureId: feature.id,
+                    notes: feature.notes,
+                });
+            }
+            console.log("Inserted connector type:", connector.name);
+
+        }
+
+        return {
+            success: true,
+            message: `Successfully synced ${connectorTypesData.data.length} connector types`
+        };
+    }),
+
+    getConnectorTypes: protectedProcedure.query(async ({ ctx }) => {
+        const connectorTypesWithRelations = await ctx.db.query.connectorTypes.findMany({
+            where: and(
+                eq(connectorTypes.serviceStatus, 'general_availability'),
+                ne(connectorTypes.type, 'Database'),
+                ne(connectorTypes.type, 'File')
+            ),
+            with: {
+                icons: true,
+                supportedFeatures: true,
+            },
+        });
+
+        return connectorTypesWithRelations;
     }),
 
     create: protectedProcedure
@@ -330,5 +417,72 @@ export const connectionsRouter = createTRPCRouter({
                 .where(eq(connections.id, input.connectionId));
 
             return { success: true, message: 'Status refreshed successfully' };
-        }),
+        })
 });
+
+export type ConnectorTypes = {
+    code: string;
+    data: Datum[];
+}
+
+export type Datum = {
+    id: string;
+    name: string;
+    type: Type;
+    description?: string;
+    icon_url: string;
+    icons: Array<null | string>;
+    link_to_docs: string;
+    connector_class: ConnectorClass;
+    supported_features: SupportedFeature[];
+    link_to_erd?: string;
+    service_status: ServiceStatus;
+    service_status_updated_at: Date;
+}
+
+export enum ConnectorClass {
+    Lite = "lite",
+    Standard = "standard",
+}
+
+export enum ServiceStatus {
+    Beta = "beta",
+    GeneralAvailability = "general_availability",
+    PrivatePreview = "private_preview",
+}
+
+export type SupportedFeature = {
+    id: ID;
+    notes: string;
+}
+
+export enum ID {
+    APIConfigurable = "API_CONFIGURABLE",
+    AuthorizationViaAPI = "AUTHORIZATION_VIA_API",
+    CaptureDeletes = "CAPTURE_DELETES",
+    ColumnHashing = "COLUMN_HASHING",
+    CustomData = "CUSTOM_DATA",
+    DataBlocking = "DATA_BLOCKING",
+    FivetranDataModels = "FIVETRAN_DATA_MODELS",
+    HistoryMode = "HISTORY_MODE",
+    PriorityFirstSync = "PRIORITY_FIRST_SYNC",
+    PrivateNetworking = "PRIVATE_NETWORKING",
+    ReSync = "RE_SYNC",
+}
+
+export enum Type {
+    Database = "Database",
+    Engineering = "Engineering",
+    Events = "Events",
+    File = "File",
+    Finance = "Finance",
+    Free = "Free",
+    Function = "Function",
+    HumanResources = "HumanResources",
+    Hvr = "Hvr",
+    Marketing = "Marketing",
+    Productivity = "Productivity",
+    Sales = "Sales",
+    Security = "Security",
+    Support = "Support",
+}

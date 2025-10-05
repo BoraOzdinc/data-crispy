@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { type NextRequest, NextResponse } from "next/server";
 import { db } from "~/server/db";
 import { connections } from "~/server/db/schema";
+import { api } from "~/trpc/react";
 
 interface FivetranWebhookPayload {
     event: string;
@@ -109,12 +110,8 @@ export async function POST(request: NextRequest) {
 
         // Immediately respond with 200 to avoid timeout
         // Process the webhook in the background
-        processWebhookInBackground(
-            payload.connector_id,
-            payload.data.status
-        ).catch((error) => {
-            console.error("Background processing failed:", error);
-        });
+        const sync = api.connections.refreshStatus.useMutation()
+        sync.mutate({ connectionId: payload.connector_id, });
 
         console.log(`Accepted sync_end event for connector: ${payload.connector_id}`);
 

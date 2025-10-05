@@ -284,6 +284,7 @@ export default function Connections() {
   const getConnectCard = useGetConnectCard();
   const deleteConnection = useDeleteConnection();
   const refreshStatus = useRefreshStatus();
+  const syncAll = api.connections.syncConnections.useMutation();
 
   const handleConnect = (serviceName: string) => {
     createConnection.mutate({ serviceName });
@@ -319,6 +320,9 @@ export default function Connections() {
       setRefreshingStatus(false);
     }
   };
+  const handleSyncAll = async () => {
+    await syncAll.mutateAsync();
+  };
 
   const filteredSources = sources.filter(
     (source) =>
@@ -351,6 +355,18 @@ export default function Connections() {
             <h1 className="mb-2 text-3xl font-bold">Manage Connectors</h1>
             <p className="text-gray-600">Add or manage your data sources.</p>
           </div>
+          <Button
+            variant="outline"
+            size="default"
+            onClick={() => void handleSyncAll()}
+            disabled={refreshingStatus || connectionList.length === 0}
+            className="gap-2"
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${refreshingStatus ? "animate-spin" : ""}`}
+            />
+            Sync All
+          </Button>
           <Button
             variant="outline"
             size="default"

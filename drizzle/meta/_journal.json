@@ -50,6 +50,13 @@
       "when": 1759566684043,
       "tag": "0006_absurd_bloodscream",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1759652764400,
+      "tag": "0007_talented_the_renegades",
+      "breakpoints": true
     }
   ]
 }
