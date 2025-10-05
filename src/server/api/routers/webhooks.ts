@@ -8,27 +8,31 @@ import {
 import { connections } from "~/server/db/schema";
 import { connectionsRouter } from "./connections";
 
-const FivetranWebhookPayloadSchema = z.object({
-    event: z.string(),
-    created: z.string().optional(),
-    connector_type: z.string().optional(),
-    connector_id: z.string().optional(),
-    connector_name: z.string().optional(),
-    sync_id: z.string().optional(),
-    destination_group_id: z.string().optional(),
-    secret: z.string().optional(),
-    data: z.object({
-        status: z.string(),
-    }).optional(),
-});
+const FivetranWebhookPayloadSchema = z.object({}).passthrough().refine(
+    (data) => {
+        return typeof data === 'object' && data !== null && 'event' in data && typeof data.event === 'string';
+    },
+    {
+        message: "Payload must be an object with an 'event' string field"
+    }
+);
 
 export const webhooksRouter = createTRPCRouter({
     fivetran: publicProcedure
         .input(FivetranWebhookPayloadSchema)
         .mutation(async ({ ctx, input: payload }) => {
+            console.log("Received webhook payload:", JSON.stringify(payload, null, 2));
+
+            // Cast payload to expected structure after validation
+            const webhookData = payload as {
+                event: string;
+                connector_id?: string;
+                [key: string]: unknown;
+            };
+
             // Only process sync_end events
-            if (payload.event === "test_event") {
-                console.log(`test event detected: ${payload.event}`);
+            if (webhookData.event === "test_event") {
+                console.log(`test event detected: ${webhookData.event}`);
                 return {
                     success: true,
                     message: "Event type not processed",
@@ -36,8 +40,8 @@ export const webhooksRouter = createTRPCRouter({
             }
 
             // Only process sync_end events
-            if (payload.event !== "sync_end") {
-                console.log(`Ignoring event type: ${payload.event}`);
+            if (webhookData.event !== "sync_end") {
+                console.log(`Ignoring event type: ${webhookData.event}`);
                 return {
                     success: true,
                     message: "Event type not processed",
@@ -45,19 +49,19 @@ export const webhooksRouter = createTRPCRouter({
             }
 
             // For sync_end events, connector_id is required
-            if (!payload.connector_id) {
+            if (!webhookData.connector_id) {
                 console.error("connector_id is required for sync_end events");
                 throw new Error("connector_id is required for sync_end events");
             }
 
             // Find the connection by Fivetran connector ID first
             const connection = await ctx.db.query.connections.findFirst({
-                where: eq(connections.fivetranConnectionId, payload.connector_id),
+                where: eq(connections.fivetranConnectionId, webhookData.connector_id),
             });
 
             if (!connection) {
-                console.error(`Connection not found for connector ID: ${payload.connector_id}`);
-                throw new Error(`Connection not found for connector ID: ${payload.connector_id}`);
+                console.error(`Connection not found for connector ID: ${webhookData.connector_id}`);
+                throw new Error(`Connection not found for connector ID: ${webhookData.connector_id}`);
             }
 
             // Create TRPC context for server-side call
@@ -81,18 +85,18 @@ export const webhooksRouter = createTRPCRouter({
             // Process in background to avoid webhook timeout
             caller.refreshStatus({ connectionId: connection.id }).catch((error: unknown) => {
                 console.error("Failed to refresh connection status:", {
-                    connectorId: payload.connector_id,
+                    connectorId: webhookData.connector_id,
                     connectionId: connection.id,
                     error: error instanceof Error ? error.message : String(error)
                 });
             });
 
-            console.log(`Accepted sync_end event for connector: ${payload.connector_id}, connection: ${connection.id}`);
+            console.log(`Accepted sync_end event for connector: ${webhookData.connector_id}, connection: ${connection.id}`);
 
             return {
                 success: true,
                 message: "Webhook received and processing in background",
-                connector_id: payload.connector_id,
+                connector_id: webhookData.connector_id,
                 connection_id: connection.id,
             };
         }),
