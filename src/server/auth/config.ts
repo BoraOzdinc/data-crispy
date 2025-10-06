@@ -140,5 +140,4 @@ export const authConfig = {
       },
     },
   },
-  debug: process.env.NODE_ENV === "development",
 } satisfies NextAuthConfig;

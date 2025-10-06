@@ -495,7 +495,17 @@ export const connectionsRouter = createTRPCRouter({
                 };
             };
 
-            // Fetch schema information to get table count and data count
+            await ctx.db.update(connections)
+                .set({
+                    setupState: statusData.data.status.setup_state,
+                    syncState: statusData.data.status.sync_state,
+                    updateState: statusData.data.status.update_state,
+                    schemaStatus: statusData.data.status.schema_status,
+                    succeededAt: statusData.data.succeeded_at ? new Date(statusData.data.succeeded_at) : null,
+                })
+                .where(eq(connections.id, input.connectionId));
+
+            /* // Fetch schema information to get table count and data count
             let totalTables = 0;
             let totalDataCount = 0;
 
@@ -594,9 +604,9 @@ export const connectionsRouter = createTRPCRouter({
                     totalTables: totalTables,
                     totalDataCount: totalDataCount,
                 })
-                .where(eq(connections.id, input.connectionId));
+                .where(eq(connections.id, input.connectionId)); */
 
-            return { success: true, message: 'Status refreshed successfully', totalTables, totalDataCount };
+            return { success: true, message: 'Status refreshed successfully' };
         })
 });
 
