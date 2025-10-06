@@ -1,25 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { createCaller } from "~/server/api/root";
 import { createTRPCContext } from "~/server/api/trpc";
-import { env } from "~/env";
-
-// Helper function to verify webhook signature (if using webhook secret)
-async function verifyWebhookSignature(request: NextRequest, _body: string): Promise<boolean> {
-    if (!env.FIVETRAN_WEBHOOK_SECRET) {
-        // If no secret is configured, skip verification
-        return true;
-    }
-
-    const signature = request.headers.get('x-fivetran-signature');
-    if (!signature) {
-        console.warn("No webhook signature found but secret is configured");
-        return false;
-    }
-
-    // Implement signature verification logic here if needed
-    // This depends on how Fivetran signs their webhooks
-    return true;
-}
 
 export async function POST(request: NextRequest) {
     const startTime = Date.now();
@@ -38,16 +19,6 @@ export async function POST(request: NextRequest) {
             return NextResponse.json(
                 { error: "Invalid JSON payload" },
                 { status: 400 }
-            );
-        }
-
-        // Verify webhook signature if secret is configured
-        const isSignatureValid = await verifyWebhookSignature(request, rawBody);
-        if (!isSignatureValid) {
-            console.error("Invalid webhook signature");
-            return NextResponse.json(
-                { error: "Unauthorized" },
-                { status: 401 }
             );
         }
 
@@ -105,38 +76,22 @@ export async function POST(request: NextRequest) {
 }
 
 // Handle GET requests (for webhook verification)
-export async function GET(request: NextRequest) {
+export async function GET() {
     try {
-        const url = new URL(request.url);
-        const challenge = url.searchParams.get('challenge');
-        
-        // If this is a webhook verification challenge, return it
-        if (challenge) {
-            console.log("Webhook verification challenge received:", challenge);
-            return new Response(challenge, { 
-                status: 200,
-                headers: { 'Content-Type': 'text/plain' }
-            });
-        }
-
-        // Otherwise, perform health check
+        // Create TRPC context for the health check
         const ctx = await createTRPCContext({ headers: new Headers() });
+
+        // Create TRPC caller
         const caller = createCaller(ctx);
+
+        // Call the webhooks.health procedure
         const result = await caller.webhooks.health();
 
-        return NextResponse.json({
-            ...result,
-            environment: env.NODE_ENV,
-            timestamp: new Date().toISOString(),
-        }, { status: 200 });
+        return NextResponse.json(result, { status: 200 });
     } catch (error) {
         console.error("Error in webhook health check:", error);
         return NextResponse.json(
-            { 
-                error: "Internal server error",
-                environment: env.NODE_ENV,
-                timestamp: new Date().toISOString(),
-            },
+            { error: "Internal server error" },
             { status: 500 }
         );
     }
