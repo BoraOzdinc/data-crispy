@@ -1,18 +1,17 @@
+import { eq } from "drizzle-orm";
 import { type NextRequest, NextResponse } from "next/server";
-import { createCaller } from "~/server/api/root";
-import { createTRPCContext } from "~/server/api/trpc";
+import { db } from "~/server/db";
+import { connections } from "~/server/db/schema";
 
 export async function POST(request: NextRequest) {
     const startTime = Date.now();
-    
+
     try {
         console.log("Webhook received, parsing payload...");
 
         let payload: unknown;
-        let rawBody: string;
         try {
-            rawBody = await request.text();
-            payload = JSON.parse(rawBody);
+            payload = await request.json();
             console.log("Raw payload received:", JSON.stringify(payload, null, 2));
         } catch (parseError) {
             console.error("Failed to parse JSON payload:", parseError);
@@ -31,22 +30,74 @@ export async function POST(request: NextRequest) {
             );
         }
 
-        // Create TRPC context for the webhook call
-        const ctx = await createTRPCContext({ headers: request.headers });
+        const webhookData = payload as {
+            event: string;
+            connector_id?: string;
+            [key: string]: unknown;
+        };
 
-        // Create TRPC caller
-        const caller = createCaller(ctx);
+        if (webhookData.event !== "sync_end") {
+            console.log(`Ignoring event type: ${webhookData.event}`);
+            return NextResponse.json({ message: "Event type not processed" }, { status: 200 });
+        }
 
-        console.log("Calling tRPC procedure with payload...");
+        if (!webhookData.connector_id) {
+            console.error("connector_id is required for sync_end events");
+            return NextResponse.json({ error: "connector_id is required for sync_end events" }, { status: 400 });
+        }
 
-        // Call the webhooks.fivetran procedure
-        // Cast payload to the expected type for tRPC
-        const result = await caller.webhooks.fivetran(payload as Record<string, unknown>);
+        const connection = await db.query.connections.findFirst({
+            where: eq(connections.fivetranConnectionId, webhookData.connector_id),
+        });
+
+        if (!connection) {
+            console.error(`Connection not found for connector ID: ${webhookData.connector_id}`);
+            return NextResponse.json({ error: `Connection not found for connector ID: ${webhookData.connector_id}` }, { status: 404 });
+        }
+
+        const apiKey = process.env.FIVETRAN_API_KEY!;
+        const apiSecret = process.env.FIVETRAN_API_SECRET!;
+
+        const statusResponse = await fetch(
+            `https://api.fivetran.com/v1/connections/${connection.fivetranConnectionId}`,
+            {
+                headers: {
+                    'Authorization': `Basic ${Buffer.from(`${apiKey}:${apiSecret}`).toString('base64')}`,
+                },
+            }
+        );
+
+        if (!statusResponse.ok) {
+            const errorData = await statusResponse.json() as { message?: string };
+            throw new Error(`Failed to fetch status: ${errorData.message ?? statusResponse.statusText}`);
+        }
+
+        const statusData = await statusResponse.json() as {
+            data: {
+                succeeded_at: string;
+                status: {
+                    setup_state: string;
+                    sync_state: string;
+                    update_state: string;
+                    schema_status?: string;
+                };
+            };
+        };
+
+        await db.update(connections)
+            .set({
+                setupState: statusData.data.status.setup_state,
+                syncState: statusData.data.status.sync_state,
+                updateState: statusData.data.status.update_state,
+                schemaStatus: statusData.data.status.schema_status,
+                succeededAt: statusData.data.succeeded_at ? new Date(statusData.data.succeeded_at) : null,
+            })
+            .where(eq(connections.id, connection.id));
 
         const executionTime = Date.now() - startTime;
-        console.log(`tRPC procedure completed successfully in ${executionTime}ms`);
-        
-        return NextResponse.json(result, { status: 200 });
+        console.log(`Webhook processed successfully in ${executionTime}ms`);
+
+        return NextResponse.json({ success: true, message: "Status updated successfully" }, { status: 200 });
     } catch (error) {
         const executionTime = Date.now() - startTime;
         console.error(`Error processing Fivetran webhook after ${executionTime}ms:`, error);
@@ -77,22 +128,8 @@ export async function POST(request: NextRequest) {
 
 // Handle GET requests (for webhook verification)
 export async function GET() {
-    try {
-        // Create TRPC context for the health check
-        const ctx = await createTRPCContext({ headers: new Headers() });
-
-        // Create TRPC caller
-        const caller = createCaller(ctx);
-
-        // Call the webhooks.health procedure
-        const result = await caller.webhooks.health();
-
-        return NextResponse.json(result, { status: 200 });
-    } catch (error) {
-        console.error("Error in webhook health check:", error);
-        return NextResponse.json(
-            { error: "Internal server error" },
-            { status: 500 }
-        );
-    }
+    return NextResponse.json({
+        message: "Fivetran webhook endpoint is active",
+        timestamp: new Date().toISOString(),
+    }, { status: 200 });
 }
