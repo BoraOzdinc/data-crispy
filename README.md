@@ -50,6 +50,14 @@ Transform natural language questions into **secure, reliable, and high-quality**
 - Efficient caching strategies
 - Minimal memory footprint
 
+### 🔐 **Streamlined Authentication**
+
+- Multiple login options (Google OAuth + Email/Password)
+- Secure NextAuth.js integration with custom pages
+- Automatic redirects and session management
+- User profile management with avatar support
+- Seamless sign-in/sign-up flow
+
 ---
 
 ## 🚀 Quick Start
@@ -80,6 +88,14 @@ cp .env.example .env
 ```bash
 # .env
 GOOGLE_GENERATIVE_AI_API_KEY=your_key_here
+
+# Database (Required)
+DATABASE_URL=your_postgresql_connection_string
+
+# Authentication (Required)
+AUTH_SECRET=your_nextauth_secret_here  # Generate: npx auth secret
+GOOGLE_CLIENT_ID=your_google_client_id
+GOOGLE_CLIENT_SECRET=your_google_client_secret
 
 # Optional: Enable LangSmith monitoring
 LANGCHAIN_TRACING_V2=true

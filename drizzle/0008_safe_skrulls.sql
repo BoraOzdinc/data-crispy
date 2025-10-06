@@ -1,0 +1,1 @@
+ALTER TABLE "data-crispy_user" ADD COLUMN "password" varchar(255);

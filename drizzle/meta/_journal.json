@@ -57,6 +57,20 @@
       "when": 1759652764400,
       "tag": "0007_talented_the_renegades",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1759737070364,
+      "tag": "0008_safe_skrulls",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1759740737289,
+      "tag": "0009_careful_hammerhead",
+      "breakpoints": true
     }
   ]
 }

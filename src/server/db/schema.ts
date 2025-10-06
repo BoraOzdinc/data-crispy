@@ -26,6 +26,7 @@ export const users = createTable("user", (d) => ({
     })
     .default(sql`CURRENT_TIMESTAMP`),
   image: d.varchar({ length: 255 }),
+  password: d.varchar({ length: 255 }), // For credentials authentication
 }));
 
 export const usersRelations = relations(users, ({ many }) => ({
@@ -105,6 +106,8 @@ export const connections = createTable("connection", (d) => ({
   updateState: d.varchar({ length: 50 }),
   schemaStatus: d.varchar({ length: 50 }),
   succeededAt: d.timestamp({ mode: "date", withTimezone: true }),
+  totalTables: d.integer().default(0),
+  totalDataCount: d.bigint({ mode: "number" }).default(0),
 }));
 
 export type Connection = InferSelectModel<typeof connections>;

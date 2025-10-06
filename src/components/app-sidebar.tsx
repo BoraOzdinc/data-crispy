@@ -4,13 +4,17 @@ import {
   ChevronRight,
   GalleryVerticalEnd,
   History,
+  LogOut,
   MessageSquare,
   Plus,
+  User,
 } from "lucide-react";
+import { signOut, useSession } from "next-auth/react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import * as React from "react";
 
+import { Avatar, AvatarFallback, AvatarImage } from "~/components/ui/avatar";
 import {
   Collapsible,
   CollapsibleContent,
@@ -19,6 +23,7 @@ import {
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarGroup,
   SidebarGroupLabel,
   SidebarHeader,
@@ -53,10 +58,15 @@ const data = {
 
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const pathname = usePathname();
+  const { data: session } = useSession();
   const { data: chats, isLoading } = api.chatHistory.getUserChats.useQuery();
 
   // Get the 5 most recent chats
   const recentChats = chats?.slice(0, 5) ?? [];
+
+  const handleSignOut = () => {
+    void signOut({ callbackUrl: "/auth/login" });
+  };
 
   return (
     <Sidebar variant="floating" {...props}>
@@ -185,6 +195,37 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
           </SidebarMenu>
         </SidebarGroup>
       </SidebarContent>
+      <SidebarFooter>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <div className="flex items-center gap-2 px-2 py-1.5">
+              <Avatar className="h-8 w-8">
+                <AvatarImage
+                  src={session?.user?.image ?? ""}
+                  alt={session?.user?.name ?? ""}
+                />
+                <AvatarFallback>
+                  <User className="h-4 w-4" />
+                </AvatarFallback>
+              </Avatar>
+              <div className="flex flex-col gap-0.5 leading-none">
+                <span className="text-sm font-medium">
+                  {session?.user?.name ?? "User"}
+                </span>
+                <span className="text-muted-foreground text-xs">
+                  {session?.user?.email}
+                </span>
+              </div>
+            </div>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            <SidebarMenuButton onClick={handleSignOut}>
+              <LogOut className="size-4" />
+              <span>Sign out</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
+      </SidebarFooter>
     </Sidebar>
   );
 }
