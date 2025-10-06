@@ -447,6 +447,65 @@ export const connectionsRouter = createTRPCRouter({
 
             return { success: true, message: 'Connection deleted successfully' };
         }),
+    refreshStatus: protectedProcedure
+        .input(z.object({ connectionId: z.string() }))
+        .mutation(async ({ ctx, input }) => {
+            // Find the connection
+            const connection = await ctx.db.query.connections.findFirst({
+                where: eq(connections.id, input.connectionId),
+            });
+
+            if (!connection) {
+                throw new Error('Connection not found');
+            }
+
+            // Verify the connection belongs to the user
+            if (connection.userId !== ctx.session.user.id) {
+                throw new Error('Unauthorized');
+            }
+
+            const apiKey = process.env.FIVETRAN_API_KEY!;
+            const apiSecret = process.env.FIVETRAN_API_SECRET!;
+
+            // Fetch current status from Fivetran
+            const statusResponse = await fetch(
+                `https://api.fivetran.com/v1/connections/${connection.fivetranConnectionId}`,
+                {
+                    headers: {
+                        'Authorization': `Basic ${Buffer.from(`${apiKey}:${apiSecret}`).toString('base64')}`,
+                    },
+                }
+            );
+
+            if (!statusResponse.ok) {
+                const errorData = await statusResponse.json() as { message?: string };
+                throw new Error(`Failed to fetch status: ${errorData.message ?? statusResponse.statusText}`);
+            }
+
+            const statusData = await statusResponse.json() as {
+                data: {
+                    succeeded_at: string;
+                    status: {
+                        setup_state: string;
+                        sync_state: string;
+                        update_state: string;
+                        schema_status?: string;
+                    };
+                };
+            };
+
+            await ctx.db.update(connections)
+                .set({
+                    setupState: statusData.data.status.setup_state,
+                    syncState: statusData.data.status.sync_state,
+                    updateState: statusData.data.status.update_state,
+                    schemaStatus: statusData.data.status.schema_status,
+                    succeededAt: statusData.data.succeeded_at ? new Date(statusData.data.succeeded_at) : null,
+                })
+                .where(eq(connections.id, input.connectionId));
+
+            return { success: true, message: 'Status refreshed successfully' };
+        })
 });
 
 export type ConnectorTypes = {
