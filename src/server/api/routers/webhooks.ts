@@ -83,13 +83,18 @@ export const webhooksRouter = createTRPCRouter({
             const caller = createCallerFactory(connectionsRouter)(webhookCtx);
 
             // Process in background to avoid webhook timeout
-            caller.refreshStatus({ connectionId: connection.id }).catch((error: unknown) => {
-                console.error("Failed to refresh connection status:", {
-                    connectorId: webhookData.connector_id,
-                    connectionId: connection.id,
-                    error: error instanceof Error ? error.message : String(error)
-                });
-            });
+            // Don't await this to prevent timeouts
+            void (async () => {
+                try {
+                    await caller.refreshStatus({ connectionId: connection.id });
+                } catch (error) {
+                    console.error("Failed to refresh connection status:", {
+                        connectorId: webhookData.connector_id,
+                        connectionId: connection.id,
+                        error: error instanceof Error ? error.message : String(error),
+                    });
+                }
+            })();
 
             console.log(`Accepted sync_end event for connector: ${webhookData.connector_id}, connection: ${connection.id}`);
 
