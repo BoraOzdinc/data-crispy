@@ -423,6 +423,8 @@ function ChatView() {
       setLatestResponse(null);
     } finally {
       setIsLoading(false);
+      // Clear loading state from localStorage
+      localStorage.removeItem(`chat-loading-${chatId}`);
     }
   };
   console.log(loadedMessages);
@@ -534,11 +536,53 @@ function useChat() {
 }
 
 function ChatProvider({ children }: { children: ReactNode }) {
+  const params = useParams<{ chatId: string }>();
+  const chatId = params.chatId;
   const [messages, setMessages] = useState<Message[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [latestResponse, setLatestResponse] = useState<ChatResponse | null>(
     null,
   );
+
+  // Persist loading state across tab switches with expiration
+  useEffect(() => {
+    const storedData = localStorage.getItem(`chat-loading-${chatId}`);
+    if (storedData) {
+      try {
+        const parsed = JSON.parse(storedData) as {
+          isLoading: boolean;
+          timestamp: number;
+        };
+        const { isLoading: storedLoading, timestamp } = parsed;
+        const now = Date.now();
+        // Expire loading state after 5 minutes to prevent stale states
+        if (storedLoading && now - timestamp < 5 * 60 * 1000) {
+          setIsLoading(true);
+        } else {
+          // Clear expired loading state
+          localStorage.removeItem(`chat-loading-${chatId}`);
+        }
+      } catch {
+        // Clear corrupted data
+        localStorage.removeItem(`chat-loading-${chatId}`);
+      }
+    }
+  }, [chatId]);
+
+  // Update localStorage when loading state changes
+  useEffect(() => {
+    if (isLoading) {
+      localStorage.setItem(
+        `chat-loading-${chatId}`,
+        JSON.stringify({
+          isLoading: true,
+          timestamp: Date.now(),
+        }),
+      );
+    } else {
+      localStorage.removeItem(`chat-loading-${chatId}`);
+    }
+  }, [isLoading, chatId]);
 
   return (
     <ChatContext.Provider
