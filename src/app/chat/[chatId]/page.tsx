@@ -1,247 +1,563 @@
 "use client";
 
-import { Eye, EyeOff } from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
 import { useParams, useRouter } from "next/navigation";
-import type { ComponentType, KeyboardEvent, ReactNode } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Streamdown } from "streamdown";
 import { StreamdownChart } from "~/components/streamdown-chart";
 import { StreamdownTable } from "~/components/streamdown-table";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
-import { Separator } from "~/components/ui/separator";
 import { Skeleton } from "~/components/ui/skeleton";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "~/components/ui/table";
+import { DataProvider, useData } from "~/lib/data-context";
 import { api } from "~/trpc/react";
 
+// The backend response structure
 type ChatResponse = {
   chatId?: string;
-  streamdown: string;
-  data: Record<string, unknown>[];
-  query: string;
-  sourceResults: Array<{
-    source: string;
-    rowCount: number;
-    hasError: boolean;
-    error?: string;
-    serviceName?: string;
-  }>;
+  msgText: string;
+  generatedInsights?: string;
+  data: Record<string, Record<string, unknown>[]>;
 };
 
+// Message structure for displaying in the chat history
 interface Message {
   id: string;
-  content: string | ReactNode;
+  content: string;
   role: "user" | "assistant";
   timestamp: Date;
 }
 
-const streamdownComponents: Record<string, ComponentType> = {
-  "sd-chart": StreamdownChart,
-  "sd-table": StreamdownTable,
-};
-
-function AssistantResponse({ response }: { response: ChatResponse }) {
-  const [showRawData, setShowRawData] = useState(false);
-
-  return (
-    <div className="space-y-4">
-      {/* [MODIFIED] Pass the custom components to Streamdown */}
-      <div className="prose prose-sm max-w-none text-gray-800">
-        <Streamdown components={streamdownComponents as never}>
-          {response.streamdown}
-        </Streamdown>
-      </div>
-
-      {/* Toggle Button for Raw Data */}
-      <div className="mt-4 flex items-center justify-end">
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => setShowRawData(!showRawData)}
-          className="flex items-center gap-2"
-        >
-          {showRawData ? (
-            <EyeOff className="h-4 w-4" />
-          ) : (
-            <Eye className="h-4 w-4" />
-          )}
-          {showRawData ? "Hide Raw Data" : "Show Raw Data"}
-        </Button>
-      </div>
-
-      {/* Raw Data Toggle Section */}
-      {showRawData && (
-        <div className="space-y-4 pt-4">
-          <Separator />
-          {/* Source Summary */}
-          <div className="rounded-lg border bg-gray-50 p-4">
-            <h4 className="mb-3 font-medium text-gray-900">
-              Data Sources Summary
-            </h4>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-              {response.sourceResults.map((source) => (
-                <div
-                  key={source.source}
-                  className="flex items-center justify-between rounded border bg-white p-3"
-                >
-                  <div>
-                    <div className="text-sm font-medium">
-                      {source.serviceName ?? source.source}
-                    </div>
-                    <div className="text-xs text-gray-500">
-                      {source.hasError ? "Failed" : `${source.rowCount} rows`}
-                    </div>
-                  </div>
-                  <div
-                    className={`h-3 w-3 rounded-full ${source.hasError ? "bg-red-500" : "bg-green-500"}`}
-                  ></div>
-                </div>
-              ))}
-            </div>
-          </div>
-          {/* Raw Data Table */}
-          <div className="rounded-lg border bg-white p-4">
-            <h4 className="mb-3 font-medium text-gray-900">
-              Raw Data ({response.data.length} rows)
-            </h4>
-            <DataTable data={response.data} />
-          </div>
-          {/* Query Details */}
-          <details className="rounded-lg border bg-gray-50 p-4">
-            <summary className="cursor-pointer font-medium text-gray-900">
-              Technical Details
-            </summary>
-            <div className="mt-3">
-              <h5 className="mb-1 text-sm font-medium text-gray-700">
-                Executed SQL Queries
-              </h5>
-              <pre className="overflow-x-auto rounded border bg-white p-3 text-xs">
-                {response.query}
-              </pre>
-            </div>
-          </details>
-        </div>
-      )}
-    </div>
-  );
+// Chat mutation input type
+interface ChatMutationInput {
+  message: string;
+  chatId?: string;
 }
 
-function DataTable({ data }: { data: Record<string, unknown>[] }) {
-  if (!data || data.length === 0) {
-    return <p className="text-sm text-gray-500">No data available</p>;
-  }
+// Custom hook for chat mutation
+function useChatMutation() {
+  return useMutation({
+    mutationFn: async ({
+      message,
+      chatId,
+    }: ChatMutationInput): Promise<ChatResponse> => {
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message,
+          chatId: chatId === "new" ? undefined : chatId,
+        }),
+      });
 
-  const columnOrder = new Set<string>();
-  for (const row of data) {
-    if (!row) continue;
-    for (const key of Object.keys(row)) {
-      columnOrder.add(key);
-    }
-  }
-
-  const columns = Array.from(columnOrder);
-  const sourceIndex = columns.indexOf("_source");
-  if (sourceIndex > 0) {
-    columns.splice(sourceIndex, 1);
-    columns.unshift("_source");
-  }
-  const formatValue = (value: unknown): string => {
-    if (value === null || value === undefined) return "";
-
-    if (value instanceof Date) {
-      return value.toISOString();
-    }
-
-    if (Array.isArray(value)) {
-      return value.map((item) => formatValue(item)).join(", ");
-    }
-
-    if (typeof value === "object") {
-      try {
-        return JSON.stringify(value);
-      } catch (error) {
-        console.error("Failed to stringify table value", error, value);
-        return "";
+      if (!response.ok) {
+        const errorBody = await response.text();
+        throw new Error(`Request failed: ${response.status} ${errorBody}`);
       }
-    }
 
-    if (typeof value === "string") {
-      return value;
-    }
+      const chatResponse = (await response.json()) as ChatResponse;
 
-    if (typeof value === "number") {
-      return Number.isFinite(value) ? value.toLocaleString() : `${value}`;
-    }
+      // If this was a new chat, the backend might include a chatId
+      const newChatId =
+        chatResponse.chatId ?? response.headers.get("X-Chat-Id");
+      if (newChatId) {
+        return { ...chatResponse, chatId: newChatId };
+      }
 
-    if (typeof value === "boolean") {
-      return value ? "true" : "false";
-    }
+      return chatResponse;
+    },
+  });
+}
 
-    if (typeof value === "bigint") {
-      return value.toString();
-    }
+// This component will render the insights and charts/tables in the right pane
+function AnalysisPane() {
+  const { latestResponse, isLoading } = useChat();
 
-    if (typeof value === "symbol") {
-      return value.toString();
-    }
+  if (isLoading && !latestResponse) {
+    return (
+      <div className="space-y-4">
+        <Skeleton className="h-[400px] w-full" />
+        <div className="space-y-2">
+          <Skeleton className="h-4 w-3/4" />
+          <Skeleton className="h-4 w-1/2" />
+        </div>
+      </div>
+    );
+  }
 
-    if (typeof value === "function") {
-      return "[function]";
-    }
+  if (latestResponse) {
+    return (
+      <div className="space-y-6">
+        {/* Insights Section */}
+        <div className="rounded-lg bg-white p-6 shadow-sm">
+          <h3 className="mb-4 text-lg font-semibold text-gray-900">
+            Generated Insights
+          </h3>
+          <div className="prose prose-sm max-w-none">
+            <Streamdown>
+              {latestResponse.generatedInsights ?? "No insights available."}
+            </Streamdown>
+          </div>
+        </div>
 
-    return "";
-  };
+        {/* Data Visualizations */}
+        <div className="space-y-4">
+          {Object.entries(latestResponse.data).map(([dataKey, data]) => {
+            // Ensure data is an array
+            const dataArray = Array.isArray(data) ? data : [];
+
+            if (dataArray.length === 0) {
+              return null;
+            }
+
+            // Handle table data
+            if (dataKey === "table_data" || dataKey === "final_data") {
+              return (
+                <div
+                  key={dataKey}
+                  className="rounded-lg bg-white p-6 shadow-sm"
+                >
+                  <StreamdownTable
+                    dataKey={dataKey}
+                    data={dataArray}
+                    title={
+                      dataKey === "table_data" ? "Data Table" : "Query Results"
+                    }
+                  />
+                </div>
+              );
+            }
+
+            // Handle chart data based on the dataKey naming convention
+            if (dataKey.includes("chart_data")) {
+              let chartType: "bar" | "line" | "pie" | "doughnut" = "bar";
+              let chartTitle = "Chart";
+
+              if (dataKey.includes("pie")) {
+                chartType = "pie";
+                chartTitle = "Pie Chart";
+              } else if (dataKey.includes("line")) {
+                chartType = "line";
+                chartTitle = "Line Chart";
+              } else if (dataKey.includes("doughnut")) {
+                chartType = "doughnut";
+                chartTitle = "Doughnut Chart";
+              } else if (dataKey.includes("bar")) {
+                chartType = "bar";
+                chartTitle = "Bar Chart";
+              }
+
+              // Try to infer appropriate fields from the data
+              const sampleData = dataArray[0];
+              if (sampleData && typeof sampleData === "object") {
+                const fields = Object.keys(sampleData);
+
+                // For pie/doughnut charts, we typically want a name/value pair
+                if (chartType === "pie" || chartType === "doughnut") {
+                  const nameField =
+                    fields.find(
+                      (f) =>
+                        f.toLowerCase().includes("name") ||
+                        f.toLowerCase().includes("category") ||
+                        f.toLowerCase().includes("status") ||
+                        f.toLowerCase().includes("type"),
+                    ) ?? fields[0];
+
+                  const valueField = fields.find(
+                    (f) => f !== nameField && typeof sampleData[f] === "number",
+                  );
+
+                  if (nameField && valueField) {
+                    return (
+                      <div
+                        key={dataKey}
+                        className="rounded-lg bg-white p-6 shadow-sm"
+                      >
+                        <StreamdownChart
+                          dataKey={dataKey}
+                          data={dataArray}
+                          type={chartType}
+                          title={chartTitle}
+                          x-axis-field={nameField}
+                          y-axis-fields={valueField}
+                        />
+                      </div>
+                    );
+                  }
+                } else {
+                  // For line/bar charts, look for time/category fields for x-axis
+                  const xField =
+                    fields.find(
+                      (f) =>
+                        f.toLowerCase().includes("date") ||
+                        f.toLowerCase().includes("time") ||
+                        f.toLowerCase().includes("period") ||
+                        f.toLowerCase().includes("month") ||
+                        f.toLowerCase().includes("year") ||
+                        f.toLowerCase().includes("category") ||
+                        f.toLowerCase().includes("name"),
+                    ) ?? fields[0];
+
+                  const yFields = fields.filter(
+                    (f) => f !== xField && typeof sampleData[f] === "number",
+                  );
+
+                  if (xField && yFields.length > 0) {
+                    return (
+                      <div
+                        key={dataKey}
+                        className="rounded-lg bg-white p-6 shadow-sm"
+                      >
+                        <StreamdownChart
+                          dataKey={dataKey}
+                          data={dataArray}
+                          type={chartType}
+                          title={chartTitle}
+                          x-axis-field={xField}
+                          y-axis-fields={yFields.join(",")}
+                          x-axis-title={xField
+                            .replace(/_/g, " ")
+                            .replace(/\b\w/g, (l) => l.toUpperCase())}
+                          y-axis-title="Value"
+                        />
+                      </div>
+                    );
+                  }
+                }
+              }
+            }
+
+            // If it doesn't match any specific pattern, show as a table
+            return (
+              <div key={dataKey} className="rounded-lg bg-white p-6 shadow-sm">
+                <StreamdownTable
+                  dataKey={dataKey}
+                  data={dataArray}
+                  title={dataKey
+                    .replace(/_/g, " ")
+                    .replace(/\b\w/g, (l) => l.toUpperCase())}
+                />
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="max-h-96 overflow-auto">
-      <Table>
-        <TableHeader>
-          <TableRow>
-            {columns.map((column) => (
-              <TableHead key={column} className="capitalize">
-                {column.replace(/_/g, " ")}
-              </TableHead>
-            ))}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {data.map((row, index) => (
-            <TableRow key={index}>
-              {columns.map((column) => (
-                <TableCell key={column}>{formatValue(row[column])}</TableCell>
-              ))}
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+    <div className="flex h-full items-center justify-center text-center">
+      <div>
+        <h2 className="text-xl font-semibold text-gray-800">
+          Analysis & Insights
+        </h2>
+        <p className="text-gray-600">
+          Your generated insights, charts, and tables will appear here.
+        </p>
+      </div>
     </div>
   );
 }
 
-export default function Chat() {
+// The main chat component
+function ChatView() {
   const params = useParams<{ chatId: string }>();
   const router = useRouter();
   const chatId = params.chatId;
 
-  const [messages, setMessages] = useState<Message[]>([]);
+  const {
+    messages,
+    setMessages,
+    isLoading,
+    setIsLoading,
+    setLatestResponse,
+    latestResponse,
+  } = useChat();
+  const { setData } = useData();
+
   const [inputValue, setInputValue] = useState("");
+
+  // Use the chat mutation hook
+  const chatMutation = useChatMutation();
+
+  // Load chat history
+  const { data: chatData, isLoading: isLoadingHistory } =
+    api.chatHistory.getChat.useQuery(
+      { chatId },
+      { enabled: !!chatId && chatId !== "new" },
+    );
+
+  // Memoize loaded messages to prevent unnecessary re-renders
+  const loadedMessages = useMemo((): Message[] | null => {
+    if (!chatData?.messages) return null;
+
+    return chatData.messages.map((msg) => {
+      // For all messages, use msgText field (schema has been updated)
+      const content = msg.msgText ?? "";
+
+      return {
+        id: msg.id,
+        content: content,
+        role: msg.role as "user" | "assistant",
+        timestamp: new Date(msg.createdAt),
+      };
+    });
+  }, [chatData?.messages]);
+
+  // Memoize the last assistant message data
+  const lastAssistantData = useMemo(() => {
+    if (!chatData?.messages) return null;
+
+    const lastAssistantMessage = chatData.messages
+      .filter((msg) => msg.role === "assistant")
+      .pop();
+
+    if (
+      lastAssistantMessage?.msgText &&
+      lastAssistantMessage?.responseData !== null &&
+      lastAssistantMessage?.responseData !== undefined
+    ) {
+      return {
+        responseData: lastAssistantMessage.responseData,
+        msgText: lastAssistantMessage.msgText,
+        generatedInsights: lastAssistantMessage.generatedInsights ?? "",
+      };
+    }
+    return null;
+  }, [chatData?.messages]);
+
+  // Update messages when loadedMessages changes
+  useEffect(() => {
+    if (loadedMessages) {
+      setMessages(loadedMessages);
+    }
+  }, [loadedMessages, setMessages]);
+
+  // Update data context when lastAssistantData changes
+  useEffect(() => {
+    if (
+      lastAssistantData?.responseData &&
+      typeof lastAssistantData.responseData === "object"
+    ) {
+      Object.entries(
+        lastAssistantData.responseData as Record<
+          string,
+          Record<string, unknown>[]
+        >,
+      ).forEach(([key, data]) => {
+        const typedData = Array.isArray(data) ? data : [];
+        setData(key, typedData);
+      });
+    }
+  }, [lastAssistantData, setData]);
+
+  // Update latest response when lastAssistantData changes
+  useEffect(() => {
+    if (lastAssistantData) {
+      setLatestResponse({
+        msgText: lastAssistantData.msgText,
+        generatedInsights: lastAssistantData.generatedInsights,
+        data:
+          (lastAssistantData.responseData as Record<
+            string,
+            Record<string, unknown>[]
+          >) || {},
+      });
+    }
+  }, [lastAssistantData, setLatestResponse]);
+
+  const handleSend = async () => {
+    if (!inputValue.trim() || isLoading || chatMutation.isPending) return;
+
+    const userMessage: Message = {
+      id: crypto.randomUUID(),
+      content: inputValue,
+      role: "user",
+      timestamp: new Date(),
+    };
+    setMessages((prev: Message[]) => [...prev, userMessage]);
+    const messageToSend = inputValue;
+    setInputValue("");
+    setIsLoading(true);
+    setLatestResponse(null);
+
+    try {
+      const result = await chatMutation.mutateAsync({
+        message: messageToSend,
+        chatId,
+      });
+
+      // Handle chat ID redirect for new chats
+      if (chatId === "new" && result.chatId) {
+        router.replace(`/chat/${result.chatId}`);
+      }
+
+      // Set the data for the visualization components
+      Object.entries(result.data).forEach(([key, data]) => {
+        const typedData = Array.isArray(data) ? data : [];
+        setData(key, typedData);
+      });
+
+      // Add AI response to messages for chat display
+      const aiMessage: Message = {
+        id: crypto.randomUUID(),
+        content: result.msgText,
+        role: "assistant",
+        timestamp: new Date(),
+      };
+      setMessages((prev: Message[]) => [...prev, aiMessage]);
+
+      // Set the latest response for the right pane
+      setLatestResponse(result);
+    } catch (error) {
+      console.error("Chat error:", error);
+      setLatestResponse(null);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+  console.log(loadedMessages);
+
+  const handleKeyPress = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void handleSend();
+    }
+  };
+
+  const isWelcomeScreen =
+    messages.length === 0 && !isLoading && !chatMutation.isPending;
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="flex-1 space-y-6 overflow-y-auto p-4">
+        {isLoadingHistory ? (
+          <div className="flex h-full items-center justify-center">
+            <p>Loading chat history...</p>
+          </div>
+        ) : isWelcomeScreen ? (
+          <div className="flex h-full items-center justify-center text-center">
+            <div>
+              <h2 className="text-xl font-semibold">Welcome</h2>
+              <p>Ask a question to begin.</p>
+            </div>
+          </div>
+        ) : (
+          messages.map((message) => (
+            <div
+              key={message.id}
+              className={`flex items-start gap-3 ${
+                message.role === "user" ? "flex-row-reverse" : ""
+              }`}
+            >
+              <div
+                className={`flex h-8 w-8 items-center justify-center rounded-full font-semibold text-white ${
+                  message.role === "user" ? "bg-blue-500" : "bg-gray-700"
+                }`}
+              >
+                {message.role === "user" ? "U" : "AI"}
+              </div>
+              <div
+                className={`w-full max-w-xs rounded-lg px-4 py-3 shadow-sm lg:max-w-3xl ${
+                  message.role === "user"
+                    ? "bg-blue-500 text-white"
+                    : "bg-white text-gray-900"
+                }`}
+              >
+                <Streamdown>{message.content}</Streamdown>
+              </div>
+            </div>
+          ))
+        )}
+        {(isLoading || chatMutation.isPending) &&
+          latestResponse?.generatedInsights?.trim() !== "" && (
+            <div className="flex items-start gap-3">
+              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-700 font-semibold text-white">
+                AI
+              </div>
+              <div className="w-full max-w-xs rounded-lg bg-white px-4 py-3 text-gray-900 shadow-sm lg:max-w-3xl">
+                <div className="flex items-center gap-2">
+                  <div className="h-4 w-4 animate-spin rounded-full border-2 border-solid border-gray-400 border-r-transparent"></div>
+                  Thinking...
+                </div>
+              </div>
+            </div>
+          )}
+      </div>
+      <div className="border-t bg-white p-4">
+        <div className="flex items-center gap-2">
+          <Input
+            value={inputValue}
+            onChange={(e) => setInputValue(e.target.value)}
+            onKeyDown={handleKeyPress}
+            placeholder="Ask a question..."
+            className="flex-1"
+            disabled={isLoading || chatMutation.isPending}
+          />
+          <Button
+            onClick={handleSend}
+            disabled={!inputValue.trim() || isLoading || chatMutation.isPending}
+          >
+            Send
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Context to share state between ChatView and AnalysisPane
+interface ChatContextType {
+  messages: Message[];
+  setMessages: React.Dispatch<React.SetStateAction<Message[]>>;
+  isLoading: boolean;
+  setIsLoading: React.Dispatch<React.SetStateAction<boolean>>;
+  latestResponse: ChatResponse | null;
+  setLatestResponse: React.Dispatch<React.SetStateAction<ChatResponse | null>>;
+}
+
+const ChatContext = createContext<ChatContextType | undefined>(undefined);
+
+function useChat() {
+  const context = useContext(ChatContext);
+  if (!context) throw new Error("useChat must be used within a ChatProvider");
+  return context;
+}
+
+function ChatProvider({ children }: { children: ReactNode }) {
+  const [messages, setMessages] = useState<Message[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [latestResponse, setLatestResponse] = useState<ChatResponse | null>(
     null,
   );
-  const [progress, setProgress] = useState<{
-    stage: string;
-    message: string;
-    progress: number;
-  } | null>(null);
 
+  return (
+    <ChatContext.Provider
+      value={{
+        messages,
+        setMessages,
+        isLoading,
+        setIsLoading,
+        latestResponse,
+        setLatestResponse,
+      }}
+    >
+      {children}
+    </ChatContext.Provider>
+  );
+}
+
+// Main component that sets up the layout and providers
+export default function ChatPage() {
   const [isResizing, setIsResizing] = useState(false);
   const [paneWidth, setPaneWidth] = useState(50);
   const mainContentRef = useRef<HTMLDivElement>(null);
@@ -277,294 +593,35 @@ export default function Chat() {
     };
   }, [handleMouseMove]);
 
-  // Load chat history using tRPC
-  const { data: chatData, isLoading: isLoadingHistory } =
-    api.chatHistory.getChat.useQuery(
-      { chatId },
-      { enabled: !!chatId && chatId !== "new" },
-    );
-
-  // Update messages when chat data is loaded
-  useEffect(() => {
-    if (chatData?.messages) {
-      const loadedMessages: Message[] = [];
-      let lastAssistantResponse: ChatResponse | null = null;
-
-      for (const msg of chatData.messages) {
-        if (msg.role === "user") {
-          loadedMessages.push({
-            id: msg.id,
-            content: msg.content,
-            role: "user",
-            timestamp: new Date(msg.createdAt),
-          });
-        } else if (msg.role === "assistant" && msg.streamdown) {
-          loadedMessages.push({
-            id: msg.id,
-            content: "I can help you with that.",
-            role: "assistant",
-            timestamp: new Date(msg.createdAt),
-          });
-          lastAssistantResponse = {
-            streamdown: msg.streamdown,
-            data: (msg.data as Record<string, unknown>[]) ?? [],
-            query: msg.query ?? "",
-            sourceResults:
-              (msg.sourceResults as Array<{
-                source: string;
-                rowCount: number;
-                hasError: boolean;
-                error?: string;
-                serviceName?: string;
-              }>) ?? [],
-          };
-        }
-      }
-
-      setMessages(loadedMessages);
-      if (lastAssistantResponse) {
-        setLatestResponse(lastAssistantResponse);
-      }
-    }
-  }, [chatData]);
-
-  const handleSend = async () => {
-    if (!inputValue.trim() || isLoading) return;
-
-    const userMessage: Message = {
-      id: crypto.randomUUID(),
-      content: inputValue,
-      role: "user",
-      timestamp: new Date(),
-    };
-    setMessages((prev) => [...prev, userMessage]);
-    const messageToSend = inputValue;
-    setInputValue("");
-    setIsLoading(true);
-    setLatestResponse(null); // Clear previous response
-    setProgress({
-      stage: "initialization",
-      message: "Starting...",
-      progress: 0,
-    });
-
-    // Add a placeholder AI message
-    const aiPlaceholder: Message = {
-      id: crypto.randomUUID(),
-      content: "I can help you with that.",
-      role: "assistant",
-      timestamp: new Date(),
-    };
-    setMessages((prev) => [...prev, aiPlaceholder]);
-
-    try {
-      const response = await fetch("/api/chat", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          message: messageToSend,
-          chatId: chatId === "new" ? undefined : chatId,
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error("Failed to get response");
-      }
-
-      const reader = response.body?.getReader();
-      const decoder = new TextDecoder();
-
-      if (!reader) throw new Error("No reader available");
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        const chunk = decoder.decode(value);
-        const lines = chunk.split("\n\n");
-
-        for (const line of lines) {
-          if (line.startsWith("data: ")) {
-            const data = JSON.parse(line.slice(6)) as {
-              type: string;
-              stage?: string;
-              message?: string;
-              progress?: number;
-              data?: ChatResponse;
-              error?: string;
-            };
-
-            if (data.type === "progress") {
-              setProgress({
-                stage: data.stage!,
-                message: data.message!,
-                progress: data.progress!,
-              });
-            } else if (data.type === "result") {
-              setLatestResponse(data.data!);
-              setProgress(null);
-
-              // If this was a new chat and we got a chatId back, redirect
-              if (chatId === "new" && data.data?.chatId) {
-                router.push(`/chat/${data.data.chatId}`);
-              }
-            } else if (data.type === "error") {
-              throw new Error(data.error);
-            }
-          }
-        }
-      }
-    } catch (error) {
-      const errorMessage: Message = {
-        id: crypto.randomUUID(),
-        content: `An error occurred: ${error instanceof Error ? error.message : "Unknown error"}`,
-        role: "assistant",
-        timestamp: new Date(),
-      };
-      setMessages((prev) => [...prev, errorMessage]);
-      setProgress(null);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleKeyPress = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      void handleSend();
-    }
-  };
-
-  const isWelcomeScreen = messages.length === 0 && !isLoading;
-
   return (
-    <div className="flex h-screen flex-col bg-gray-50" ref={mainContentRef}>
-      <header className="border-b bg-white p-4">
-        <h1 className="text-xl font-bold text-gray-900">Data Chat</h1>
-      </header>
-      <div className="flex flex-1 overflow-hidden">
-        {/* Left Pane */}
-        <div
-          className="flex flex-col border-r"
-          style={{ flexBasis: `${paneWidth}%` }}
-        >
-          <main className="flex-1 space-y-6 overflow-y-auto p-4">
-            {isLoadingHistory ? (
-              <div className="flex h-full items-center justify-center">
-                <div className="text-center">
-                  <div className="mb-4 inline-block h-8 w-8 animate-spin rounded-full border-4 border-solid border-gray-800 border-r-transparent"></div>
-                  <p className="text-gray-600">Loading chat history...</p>
-                </div>
-              </div>
-            ) : isWelcomeScreen ? (
-              <div className="flex h-full items-center justify-center text-center">
-                <div>
-                  <h2 className="text-xl font-semibold text-gray-800">
-                    Welcome
-                  </h2>
-                  <p className="text-gray-600">
-                    Ask a question about your connected data sources to begin.
-                  </p>
-                </div>
-              </div>
-            ) : (
-              messages.map((message) => (
-                <div
-                  key={message.id}
-                  className={`flex items-start gap-3 ${
-                    message.role === "user" ? "flex-row-reverse" : ""
-                  }`}
-                >
-                  <div
-                    className={`flex h-8 w-8 items-center justify-center rounded-full font-semibold text-white ${
-                      message.role === "user" ? "bg-blue-500" : "bg-gray-700"
-                    }`}
-                  >
-                    {message.role === "user" ? "U" : "AI"}
-                  </div>
-                  <div
-                    className={`w-full max-w-xs rounded-lg px-4 py-3 shadow-sm lg:max-w-3xl ${
-                      message.role === "user"
-                        ? "rounded-br-none bg-blue-500 text-white"
-                        : "rounded-bl-none border bg-white text-gray-900"
-                    }`}
-                  >
-                    {message.content}
-                  </div>
-                </div>
-              ))
-            )}
-          </main>
-          <footer className="border-t bg-white p-4">
-            <div className="flex items-center gap-2">
-              <Input
-                value={inputValue}
-                onChange={(e) => setInputValue(e.target.value)}
-                onKeyDown={handleKeyPress}
-                placeholder="e.g., How did my campaigns perform last week?"
-                className="flex-1"
-                disabled={isLoading}
-              />
-              <Button
-                onClick={handleSend}
-                disabled={!inputValue.trim() || isLoading}
-              >
-                Send
-              </Button>
+    <DataProvider>
+      <ChatProvider>
+        <div className="flex h-screen flex-col bg-gray-50">
+          <header className="border-b bg-white p-4">
+            <h1 className="text-xl font-bold text-gray-900">Data Chat</h1>
+          </header>
+          <div className="flex flex-1 overflow-hidden" ref={mainContentRef}>
+            {/* Left Pane */}
+            <div
+              className="flex flex-col border-r"
+              style={{ flexBasis: `${paneWidth}%` }}
+            >
+              <ChatView />
             </div>
-          </footer>
-        </div>
 
-        {/* Resizer */}
-        <div
-          className="w-2 cursor-col-resize bg-gray-200 hover:bg-gray-300"
-          onMouseDown={handleMouseDown}
-        />
+            {/* Resizer */}
+            <div
+              className="w-2 cursor-col-resize bg-gray-200 hover:bg-gray-300"
+              onMouseDown={handleMouseDown}
+            />
 
-        {/* Right Pane */}
-        <div className="flex-1 overflow-y-auto p-4">
-          {isLoading && !latestResponse && (
-            <div className="space-y-4">
-              {progress && (
-                <div className="rounded-lg border bg-white p-4 shadow-sm">
-                  <p className="text-sm font-medium text-gray-700">
-                    {progress.message}
-                  </p>
-                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-gray-200">
-                    <div
-                      className="h-full bg-blue-500 transition-all duration-300"
-                      style={{ width: `${progress.progress}%` }}
-                    />
-                  </div>
-                  <p className="mt-1 text-xs text-gray-500 capitalize">
-                    {progress.stage.replace(/-/g, " ")}
-                  </p>
-                </div>
-              )}
-              <Skeleton className="h-[400px] w-full" />
-              <div className="space-y-2">
-                <Skeleton className="h-4 w-3/4" />
-                <Skeleton className="h-4 w-1/2" />
-              </div>
+            {/* Right Pane */}
+            <div className="flex-1 overflow-y-auto p-4">
+              <AnalysisPane />
             </div>
-          )}
-          {latestResponse && <AssistantResponse response={latestResponse} />}
-          {!isLoading && !latestResponse && messages.length > 0 && (
-            <div className="flex h-full items-center justify-center text-center">
-              <div>
-                <h2 className="text-xl font-semibold text-gray-800">
-                  Analysis & Insights
-                </h2>
-                <p className="text-gray-600">
-                  Your generated charts, tables, and insights will appear here.
-                </p>
-              </div>
-            </div>
-          )}
+          </div>
         </div>
-      </div>
-    </div>
+      </ChatProvider>
+    </DataProvider>
   );
 }

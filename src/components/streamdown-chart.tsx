@@ -1,7 +1,7 @@
 "use client";
 
-import type { ReactElement, ReactNode } from "react";
-import { Children, useMemo } from "react";
+import type { ReactElement } from "react";
+import { useMemo } from "react";
 import {
   Bar,
   BarChart,
@@ -12,31 +12,30 @@ import {
   LineChart,
   Pie,
   PieChart,
-  ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
+import {
+  type ChartConfig,
+  ChartContainer,
+  ChartTooltipContent,
+} from "~/components/ui/chart";
+import { useData } from "~/lib/data-context";
 
 type ChartType = "bar" | "line" | "pie" | "doughnut";
 
-interface ChartContent {
-  title?: string;
-  chartType: ChartType;
-  data: {
-    labels: string[];
-    datasets: Array<{
-      label?: string;
-      data: Array<number | null | undefined>;
-    }>;
-  };
-}
-
 interface StreamdownChartProps {
-  children?: ReactNode;
+  dataKey?: string;
+  data?: Record<string, unknown>[];
+  type?: ChartType;
+  title?: string;
+  "x-axis-field"?: string;
+  "y-axis-fields"?: string;
+  "x-axis-title"?: string;
+  "y-axis-title"?: string;
 }
 
-// A consistent color palette for charts
 const COLORS = [
   "#3b82f6",
   "#ef4444",
@@ -48,130 +47,201 @@ const COLORS = [
   "#14b8a6",
 ];
 
-function extractJsonFromChildren<T>(children?: ReactNode): T | null {
-  if (!children) return null;
-  const text = Children.toArray(children)
-    .map((child) => {
-      if (typeof child === "string" || typeof child === "number") {
-        return String(child);
+function getDataFromContext(
+  dataFromContext: Record<string, Record<string, unknown>[]>,
+  dataKey: string,
+): Record<string, unknown>[] {
+  if (
+    dataFromContext &&
+    typeof dataFromContext === "object" &&
+    dataKey in dataFromContext
+  ) {
+    const data = dataFromContext[dataKey];
+    if (Array.isArray(data)) {
+      return data;
+    }
+  }
+  return [];
+}
+
+export function StreamdownChart({
+  dataKey,
+  data,
+  type,
+  title,
+  "x-axis-field": xAxisField,
+  "y-axis-fields": yAxisFields,
+  "x-axis-title": xAxisTitle,
+  "y-axis-title": yAxisTitle,
+}: StreamdownChartProps) {
+  const { data: dataFromContext } = useData();
+
+  const {
+    chartData,
+    chartConfig,
+    yAxisFields: fields,
+  } = useMemo(() => {
+    if (!type) {
+      return { chartData: [], chartConfig: {}, yAxisFields: [] };
+    }
+
+    const rawData = data ?? getDataFromContext(dataFromContext, dataKey ?? "");
+
+    if (!rawData || !Array.isArray(rawData) || rawData.length === 0) {
+      return { chartData: [], chartConfig: {}, yAxisFields: [] };
+    }
+
+    const yFields = yAxisFields
+      ? yAxisFields.split(",").map((f) => f.trim())
+      : Object.keys(rawData[0] ?? {}).filter(
+          (key) => key !== xAxisField && typeof rawData[0]?.[key] === "number",
+        );
+
+    const newChartData = rawData.map((row) => {
+      const entry: Record<string, string | number> = {};
+
+      if (xAxisField && row[xAxisField]) {
+        const xValue = row[xAxisField];
+        // Handle nested date objects like {"value": "2025-10-06"}
+        if (
+          typeof xValue === "object" &&
+          xValue !== null &&
+          "value" in xValue
+        ) {
+          entry.name = String(xValue.value);
+        } else if (typeof xValue === "string" || typeof xValue === "number") {
+          entry.name = String(xValue);
+        } else {
+          entry.name = JSON.stringify(xValue);
+        }
+      } else {
+        const firstKey = Object.keys(row)[0];
+        entry.name = firstKey ? String(row[firstKey]) : "Unknown";
       }
-      return "";
-    })
-    .join("")
-    .trim();
 
-  if (!text) {
-    return null;
-  }
+      yFields.forEach((field) => {
+        if (row[field] !== undefined) {
+          entry[field] = Number(row[field]) || 0;
+        }
+      });
 
-  try {
-    return JSON.parse(text) as T;
-  } catch (error) {
-    console.error("Failed to parse chart JSON", error, text);
-    return null;
-  }
-}
-
-function isValidChartContent(value: unknown): value is ChartContent {
-  if (!value || typeof value !== "object") return false;
-  const chart = value as Partial<ChartContent>;
-  return (
-    typeof chart.chartType === "string" &&
-    Array.isArray(chart.data?.labels) &&
-    Array.isArray(chart.data?.datasets)
-  );
-}
-
-export function StreamdownChart({ children }: StreamdownChartProps) {
-  const content = useMemo(
-    () => extractJsonFromChildren<ChartContent>(children),
-    [children],
-  );
-
-  if (!isValidChartContent(content)) {
-    return (
-      <div className="my-4 rounded-lg border border-dashed border-red-200 bg-red-50 p-4 text-sm text-red-700">
-        Unable to render chart. The provided data format is invalid.
-      </div>
-    );
-  }
-
-  const datasets = content.data.datasets.length
-    ? content.data.datasets
-    : [{ label: content.title ?? "Series", data: [] }];
-
-  const datasetKeys = datasets.map((dataset, index) => ({
-    key: dataset.label ?? `Series ${index + 1}`,
-    color: COLORS[index % COLORS.length],
-  }));
-
-  const chartData = content.data.labels.map((label, labelIndex) => {
-    const entry: Record<string, string | number> = { name: label };
-    datasetKeys.forEach(({ key }, datasetIndex) => {
-      const value = datasets[datasetIndex]?.data?.[labelIndex];
-      entry[key] = typeof value === "number" ? value : Number(value ?? 0);
+      return entry;
     });
-    return entry;
-  });
 
-  const hasData = chartData.some((row) =>
-    datasetKeys.some(({ key }) => {
-      const value = row[key];
-      return typeof value === "number" && !Number.isNaN(value);
-    }),
-  );
+    const newChartConfig: ChartConfig = {};
+    yFields.forEach((field, index) => {
+      newChartConfig[field] = {
+        label: field,
+        color: COLORS[index % COLORS.length],
+      };
+    });
+    if (xAxisField) {
+      newChartConfig[xAxisField] = {
+        label: xAxisField,
+      };
+    }
 
-  if (!hasData) {
+    return {
+      chartData: newChartData,
+      chartConfig: newChartConfig,
+      yAxisFields: yFields,
+    };
+  }, [dataKey, data, type, dataFromContext, xAxisField, yAxisFields]);
+
+  if (!chartData || chartData.length === 0) {
     return (
       <div className="my-4 rounded-lg border border-dashed border-yellow-200 bg-yellow-50 p-4 text-sm text-yellow-700">
-        Chart data is empty.
+        No data available for chart.
       </div>
     );
   }
 
-  const tooltipCursor =
-    content.chartType === "pie" || content.chartType === "doughnut"
-      ? undefined
-      : { fill: "var(--muted)" };
-
-  const tooltipProps = {
-    cursor: tooltipCursor,
-    contentStyle: {
-      backgroundColor: "var(--background)",
-      borderColor: "var(--border)",
-    },
-  } as const;
-
-  const renderChart = (): ReactElement | null => {
-    const chartType = content.chartType;
-    switch (chartType) {
+  const renderAttributeChart = (): ReactElement | null => {
+    switch (type) {
       case "bar":
         return (
           <BarChart data={chartData}>
-            <CartesianGrid strokeDasharray="3 3" vertical={false} />
-            <XAxis dataKey="name" tickLine={false} axisLine={false} />
-            <YAxis tickLine={false} axisLine={false} allowDecimals />
-            <Tooltip {...tooltipProps} />
+            <CartesianGrid vertical={false} />
+            <XAxis
+              dataKey="name"
+              tickLine={false}
+              axisLine={false}
+              tickMargin={8}
+              label={
+                xAxisTitle
+                  ? {
+                      value: xAxisTitle,
+                      position: "insideBottom",
+                      offset: -10,
+                    }
+                  : undefined
+              }
+            />
+            <YAxis
+              tickLine={false}
+              axisLine={false}
+              tickMargin={8}
+              label={
+                yAxisTitle
+                  ? { value: yAxisTitle, angle: -90, position: "insideLeft" }
+                  : undefined
+              }
+            />
+            <Tooltip
+              cursor={false}
+              content={<ChartTooltipContent indicator="dot" />}
+            />
             <Legend />
-            {datasetKeys.map(({ key, color }) => (
-              <Bar key={key} dataKey={key} fill={color} radius={[4, 4, 0, 0]} />
+            {fields.map((field) => (
+              <Bar
+                key={field}
+                dataKey={field}
+                fill={`var(--color-${field})`}
+                radius={4}
+              />
             ))}
           </BarChart>
         );
       case "line":
         return (
           <LineChart data={chartData}>
-            <CartesianGrid strokeDasharray="3 3" vertical={false} />
-            <XAxis dataKey="name" tickLine={false} axisLine={false} />
-            <YAxis tickLine={false} axisLine={false} allowDecimals />
-            <Tooltip {...tooltipProps} />
+            <CartesianGrid vertical={false} />
+            <XAxis
+              dataKey="name"
+              tickLine={false}
+              axisLine={false}
+              tickMargin={8}
+              label={
+                xAxisTitle
+                  ? {
+                      value: xAxisTitle,
+                      position: "insideBottom",
+                      offset: -10,
+                    }
+                  : undefined
+              }
+            />
+            <YAxis
+              tickLine={false}
+              axisLine={false}
+              tickMargin={8}
+              label={
+                yAxisTitle
+                  ? { value: yAxisTitle, angle: -90, position: "insideLeft" }
+                  : undefined
+              }
+            />
+            <Tooltip
+              cursor={false}
+              content={<ChartTooltipContent indicator="dot" />}
+            />
             <Legend />
-            {datasetKeys.map(({ key, color }) => (
+            {fields.map((field) => (
               <Line
-                key={key}
+                key={field}
                 type="monotone"
-                dataKey={key}
-                stroke={color}
+                dataKey={field}
+                stroke={`var(--color-${field})`}
                 strokeWidth={2}
                 dot={false}
               />
@@ -180,34 +250,35 @@ export function StreamdownChart({ children }: StreamdownChartProps) {
         );
       case "pie":
       case "doughnut": {
-        const primaryDataset = datasets[0] ?? { data: [] };
-        const pieData = content.data.labels.map((label, index) => ({
-          name: label,
-          value: Number(primaryDataset.data?.[index] ?? 0),
+        const firstField = fields[0];
+        if (!firstField) return null;
+
+        const pieData = chartData.map((row) => ({
+          name: row.name,
+          value: Number(row[firstField]) || 0,
         }));
 
         return (
           <PieChart>
-            <Tooltip {...tooltipProps} />
+            <Tooltip content={<ChartTooltipContent hideLabel />} />
             <Pie
               data={pieData}
+              dataKey="value"
+              nameKey="name"
               cx="50%"
               cy="50%"
-              labelLine={false}
-              label={({ name, percent }) => {
-                const labelName =
-                  typeof name === "string" ? name : String(name);
-                if (typeof percent === "number") {
-                  return `${labelName} ${(percent * 100).toFixed(0)}%`;
-                }
-                return labelName;
-              }}
               outerRadius={90}
-              innerRadius={chartType === "doughnut" ? 60 : 0}
-              dataKey="value"
+              innerRadius={type === "doughnut" ? 60 : 0}
+              labelLine={false}
+              label={({ name, percent }) =>
+                `${name} ${(Number(percent) * 100).toFixed(0)}%`
+              }
             >
               {pieData.map((entry, index) => (
-                <Cell key={entry.name} fill={COLORS[index % COLORS.length]} />
+                <Cell
+                  key={`cell-${index}`}
+                  fill={COLORS[index % COLORS.length]}
+                />
               ))}
             </Pie>
             <Legend />
@@ -219,26 +290,27 @@ export function StreamdownChart({ children }: StreamdownChartProps) {
     }
   };
 
-  const chartElement = renderChart();
+  const chartElement = renderAttributeChart();
 
   if (!chartElement) {
     return (
       <div className="my-4 rounded-lg border border-dashed border-red-200 bg-red-50 p-4 text-sm text-red-700">
-        Unsupported chart type: {content.chartType}
+        Unsupported chart type: {type}
       </div>
     );
   }
 
   return (
     <div className="my-4 rounded-lg border bg-white p-4">
-      {content.title && (
-        <h4 className="mb-4 text-center font-medium text-gray-900">
-          {content.title}
-        </h4>
+      {title && (
+        <h4 className="mb-4 text-center font-medium text-gray-900">{title}</h4>
       )}
-      <ResponsiveContainer width="100%" height={320}>
+      <ChartContainer
+        config={chartConfig}
+        className="aspect-auto h-[320px] w-full"
+      >
         {chartElement}
-      </ResponsiveContainer>
+      </ChartContainer>
     </div>
   );
 }

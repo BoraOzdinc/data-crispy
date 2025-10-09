@@ -24,8 +24,6 @@ export const connectionsRouter = createTRPCRouter({
                 schema_status: connection.schemaStatus,
             },
             last_synced: connection.succeededAt?.toISOString(),
-            totalTables: connection.totalTables ?? 0,
-            totalDataCount: connection.totalDataCount ?? 0,
         }));
     }),
 
@@ -304,9 +302,6 @@ export const connectionsRouter = createTRPCRouter({
                 };
 
                 // Fetch schema information to get updated table count and data count
-                let totalTables = 0;
-                let totalDataCount = 0;
-
                 try {
                     const schemaResponse = await fetch(
                         `https://api.fivetran.com/v1/connectors/${connection.fivetranConnectionId}/schemas`,
@@ -318,72 +313,8 @@ export const connectionsRouter = createTRPCRouter({
                     );
 
                     if (schemaResponse.ok) {
-                        const schemaData = await schemaResponse.json() as {
-                            code: string;
-                            data: {
-                                enable_new_by_default: boolean;
-                                schemas: Record<string, {
-                                    name_in_destination: string;
-                                    enabled: boolean;
-                                    tables: Record<string, {
-                                        name_in_destination: string;
-                                        enabled: boolean;
-                                        enabled_patch_settings: {
-                                            allowed: boolean;
-                                        };
-                                        supports_columns_config: boolean;
-                                    }>;
-                                }>;
-                                schema_change_handling: string;
-                            };
-                        };
-
-                        // Count enabled tables
-                        const schemas = schemaData.data.schemas;
-                        for (const schemaName in schemas) {
-                            const schema = schemas[schemaName];
-                            if (schema?.enabled) {
-                                const tables = schema.tables;
-                                for (const tableName in tables) {
-                                    const table = tables[tableName];
-                                    if (table?.enabled) {
-                                        totalTables++;
-                                    }
-                                }
-                            }
-                        }
-
-                        // Get data count from BigQuery
-                        try {
-                            const { BigQuery } = await import('@google-cloud/bigquery');
-                            const credentials = process.env.GOOGLE_CREDENTIALS ? JSON.parse(Buffer.from(process.env.GOOGLE_CREDENTIALS, 'base64').toString()) as object : undefined;
-                            const bigquery = new BigQuery({ projectId: process.env.GOOGLE_CLOUD_PROJECT_ID, credentials });
-
-                            // Get all enabled tables and count their rows
-                            for (const schemaName in schemas) {
-                                const schema = schemas[schemaName];
-                                if (schema?.enabled) {
-                                    const tables = schema.tables;
-                                    for (const tableName in tables) {
-                                        const table = tables[tableName];
-                                        if (table?.enabled) {
-                                            try {
-                                                const query = `SELECT COUNT(*) as row_count FROM \`${process.env.GOOGLE_CLOUD_PROJECT_ID}.${schema.name_in_destination}.${table.name_in_destination}\``;
-                                                const [rows] = await bigquery.query({ query });
-                                                const rowCount = (rows[0] as { row_count: string | number })?.row_count ?? 0;
-                                                totalDataCount += Number(rowCount);
-                                            } catch (tableError) {
-                                                console.warn(`Failed to count rows for table ${table.name_in_destination}:`, tableError);
-                                                // Continue with other tables
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        } catch (error) {
-                            console.warn('Failed to fetch data count from BigQuery:', error);
-                            // Continue without data count if BigQuery is not available
-                        }
+                        // Schema information fetched successfully, but we're not storing table/data counts
+                        console.log('Schema information fetched successfully');
                     }
                 } catch (error) {
                     console.warn('Failed to fetch schema information:', error);
@@ -397,8 +328,6 @@ export const connectionsRouter = createTRPCRouter({
                         updateState: statusData.data.status.update_state,
                         schemaStatus: statusData.data.status.schema_status,
                         succeededAt: statusData.data.succeeded_at ? new Date(statusData.data.succeeded_at) : null,
-                        totalTables: totalTables,
-                        totalDataCount: totalDataCount,
                     })
                     .where(eq(connections.id, input.connectionId));
             }

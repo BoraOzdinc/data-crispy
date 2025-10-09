@@ -1,7 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
-import { Children, useMemo } from "react";
+import { useMemo } from "react";
 import {
   Table,
   TableBody,
@@ -10,117 +9,143 @@ import {
   TableHeader,
   TableRow,
 } from "~/components/ui/table";
-
-interface LegacyTableContent {
-  title?: string;
-  headers?: string[];
-  rows?: (string | number)[][];
-}
-
-interface TableContent {
-  title?: string;
-  columns?: Array<{ name: string }>;
-  rows?: (string | number)[][];
-}
+import { useData } from "~/lib/data-context";
 
 interface StreamdownTableProps {
-  children?: ReactNode;
-}
-
-function extractJsonFromChildren<T>(children?: ReactNode): T | null {
-  if (!children) return null;
-  const text = Children.toArray(children)
-    .map((child) => {
-      if (typeof child === "string" || typeof child === "number") {
-        return String(child);
-      }
-      return "";
-    })
-    .join("")
-    .trim();
-
-  if (!text) {
-    return null;
-  }
-
-  try {
-    return JSON.parse(text) as T;
-  } catch (error) {
-    console.error("Failed to parse table JSON", error, text);
-    return null;
-  }
-}
-
-interface NormalisedTableContent {
+  dataKey?: string;
+  data?: Record<string, unknown>[];
   title?: string;
-  columns: Array<{ name: string }>;
-  rows: (string | number)[][];
 }
 
-function normaliseTableContent(
-  content: TableContent | LegacyTableContent | null,
-): NormalisedTableContent | null {
-  if (!content) return null;
-
-  let columns: Array<{ name: string }> | undefined;
-  if ("columns" in content && Array.isArray(content.columns)) {
-    columns = content.columns;
-  } else if ("headers" in content && Array.isArray(content.headers)) {
-    columns = content.headers.map((header) => ({ name: header }));
+function getDataFromContext(
+  dataFromContext: Record<string, Record<string, unknown>[]>,
+  dataKey: string,
+): Record<string, unknown>[] {
+  if (
+    dataFromContext &&
+    typeof dataFromContext === "object" &&
+    dataKey in dataFromContext
+  ) {
+    const data = dataFromContext[dataKey];
+    if (Array.isArray(data)) {
+      return data;
+    }
   }
-
-  if (!columns || columns.length === 0) {
-    return null;
-  }
-
-  const rows = Array.isArray(content.rows) ? content.rows : [];
-
-  return {
-    title: content.title,
-    columns,
-    rows,
-  };
+  return [];
 }
 
-export function StreamdownTable({ children }: StreamdownTableProps) {
-  const parsed = useMemo(
-    () => extractJsonFromChildren<TableContent | LegacyTableContent>(children),
-    [children],
-  );
-  const table = useMemo(() => normaliseTableContent(parsed), [parsed]);
+export function StreamdownTable({
+  dataKey,
+  data,
+  title,
+}: StreamdownTableProps) {
+  const { data: dataFromContext } = useData();
 
-  if (!table) {
+  const attributeBasedTable = useMemo(() => {
+    const rawData = data ?? getDataFromContext(dataFromContext, dataKey ?? "");
+    if (!rawData || !Array.isArray(rawData) || rawData.length === 0) {
+      return null;
+    }
+
+    const columns = Object.keys(rawData[0] ?? {}).map((key) => ({
+      name: key,
+      displayName: key
+        .replace(/_/g, " ")
+        .replace(/\b\w/g, (l) => l.toUpperCase())
+        .replace(/Count$/, "Count")
+        .replace(/Time$/, "Time"),
+    }));
+
+    const rows = rawData.map((row) =>
+      columns.map((col) => {
+        const value = row[col.name];
+
+        if (value === null || value === undefined) return "";
+
+        // Handle nested objects (like created_time.value)
+        if (typeof value === "object" && value !== null) {
+          if ("value" in value) {
+            const nestedValue = (value as Record<string, unknown>).value;
+            // If it's a date string, format it nicely
+            if (typeof nestedValue === "string" && nestedValue.includes("T")) {
+              try {
+                return new Date(nestedValue).toLocaleDateString();
+              } catch {
+                return String(nestedValue);
+              }
+            }
+            return String(nestedValue);
+          }
+          return JSON.stringify(value);
+        }
+
+        // Handle numbers - format them nicely
+        if (typeof value === "number") {
+          // If it's a small decimal (like engagement rate), show as percentage
+          if (value > 0 && value < 1) {
+            return `${(value * 100).toFixed(2)}%`;
+          }
+          // Otherwise, show as regular number
+          return value.toString();
+        }
+
+        // Handle strings
+        if (typeof value === "string") {
+          return value;
+        }
+
+        // Handle boolean
+        if (typeof value === "boolean") {
+          return value ? "Yes" : "No";
+        }
+
+        // This should never be reached due to the checks above
+        return "";
+      }),
+    );
+
+    return {
+      title,
+      columns,
+      rows,
+    };
+  }, [dataKey, data, title, dataFromContext]);
+
+  if (!attributeBasedTable) {
     return (
       <div className="my-4 rounded-lg border border-dashed border-red-200 bg-red-50 p-4 text-sm text-red-700">
-        Unable to render table. The provided data format is invalid.
+        Unable to render table. The provided data format is invalid or missing.
       </div>
     );
   }
 
-  const hasRows = table.rows.length > 0;
+  const { columns, rows, title: tableTitle } = attributeBasedTable;
+  const hasRows = rows.length > 0;
 
   return (
     <div className="my-4 overflow-hidden rounded-lg border bg-white">
-      {table.title && (
+      {tableTitle && (
         <h4 className="border-b bg-gray-50 p-4 font-medium text-gray-900">
-          {table.title}
+          {tableTitle}
         </h4>
       )}
       <div className="overflow-x-auto p-4">
         <Table>
           <TableHeader>
             <TableRow>
-              {table.columns.map((column, index) => (
-                <TableHead key={index}>{column.name}</TableHead>
+              {columns.map((column, index) => (
+                <TableHead key={index}>{column.displayName}</TableHead>
               ))}
             </TableRow>
           </TableHeader>
           <TableBody>
             {hasRows ? (
-              table.rows.map((row, rowIndex) => (
+              rows.map((row, rowIndex) => (
                 <TableRow key={rowIndex}>
                   {row.map((cell, cellIndex) => (
-                    <TableCell key={cellIndex}>{cell}</TableCell>
+                    <TableCell key={cellIndex}>
+                      {cell.length > 15 ? `${cell.substring(0, 15)}...` : cell}
+                    </TableCell>
                   ))}
                 </TableRow>
               ))
@@ -128,7 +153,7 @@ export function StreamdownTable({ children }: StreamdownTableProps) {
               <TableRow>
                 <TableCell
                   className="text-muted-foreground"
-                  colSpan={table.columns.length}
+                  colSpan={columns.length}
                 >
                   No data available.
                 </TableCell>

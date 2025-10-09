@@ -20,10 +20,19 @@ export const chatHistoryRouter = createTRPCRouter({
             }
 
             // Fetch all messages for this chat
-            const chatMessages = await ctx.db.query.messages.findMany({
-                where: eq(messages.chatId, input.chatId),
-                orderBy: [desc(messages.createdAt)],
-            });
+            const chatMessages = await ctx.db
+                .select({
+                    id: messages.id,
+                    chatId: messages.chatId,
+                    role: messages.role,
+                    msgText: messages.msgText,
+                    generatedInsights: messages.generatedInsights,
+                    responseData: messages.responseData,
+                    createdAt: messages.createdAt,
+                })
+                .from(messages)
+                .where(eq(messages.chatId, input.chatId))
+                .orderBy(desc(messages.createdAt));
 
             // Reverse to get chronological order (oldest first)
             chatMessages.reverse();

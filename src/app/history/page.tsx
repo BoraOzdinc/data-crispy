@@ -89,8 +89,8 @@ export default function HistoryPage() {
             const lastMessage = chat.messages?.[0];
             const lastMessageText =
               lastMessage?.role === "user"
-                ? lastMessage.content
-                : "AI response";
+                ? lastMessage.msgText
+                : (lastMessage?.msgText ?? "AI response");
 
             return (
               <Link key={chat.id} href={`/chat/${chat.id}`}>
@@ -110,7 +110,7 @@ export default function HistoryPage() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="text-muted-foreground hover:text-destructive -mr-2 -mt-2 h-8 w-8"
+                        className="text-muted-foreground hover:text-destructive -mt-2 -mr-2 h-8 w-8"
                         onClick={(e) => handleDelete(chat.id, e)}
                         disabled={deleteChat.isPending}
                       >

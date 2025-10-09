@@ -2,7 +2,6 @@ import { authRouter } from "~/server/api/routers/auth";
 import { chatRouter } from "~/server/api/routers/chat";
 import { chatHistoryRouter } from "~/server/api/routers/chat-history";
 import { connectionsRouter } from "~/server/api/routers/connections";
-import { postRouter } from "~/server/api/routers/post";
 import { webhooksRouter } from "~/server/api/routers/webhooks";
 import { createCallerFactory, createTRPCRouter } from "~/server/api/trpc";
 
@@ -16,7 +15,6 @@ export const appRouter = createTRPCRouter({
   chat: chatRouter,
   chatHistory: chatHistoryRouter,
   connections: connectionsRouter,
-  post: postRouter,
   webhooks: webhooksRouter,
 });
 

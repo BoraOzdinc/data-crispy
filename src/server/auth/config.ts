@@ -108,8 +108,7 @@ export const authConfig = {
     maxAge: 30 * 24 * 60 * 60, // 30 days
   },
   callbacks: {
-    jwt: ({ token, user, account }) => {
-      console.log("JWT callback - token:", token, "user:", user, "account:", account);
+    jwt: ({ token, user }) => {
       if (user) {
         token.id = user.id;
         token.email = user.email;
@@ -119,7 +118,6 @@ export const authConfig = {
       return token;
     },
     session: ({ session, token }) => {
-      console.log("Session callback - token:", token, "session:", session);
       if (token && session.user) {
         session.user.id = token.id as string;
         session.user.email = token.email!;

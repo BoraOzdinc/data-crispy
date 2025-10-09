@@ -289,6 +289,7 @@ export default function Connections() {
       setRefreshingStatus(false);
     }
   };
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const handleSyncAll = async () => {
     await syncAll.mutateAsync();
   };
