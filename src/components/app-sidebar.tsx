@@ -2,7 +2,6 @@
 
 import {
   ChevronRight,
-  GalleryVerticalEnd,
   History,
   LogOut,
   MessageSquare,
@@ -35,6 +34,7 @@ import {
   SidebarMenuSubItem,
 } from "~/components/ui/sidebar";
 import { api } from "~/trpc/react";
+import DataCrispy from "./DataCrispyLogo";
 
 // This is sample data.
 const data = {
@@ -43,10 +43,6 @@ const data = {
       title: "Platform",
       url: "#",
       items: [
-        {
-          title: "Dashboard",
-          url: "/",
-        },
         {
           title: "Connections",
           url: "/connections",
@@ -75,12 +71,12 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
           <SidebarMenuItem>
             <SidebarMenuButton size="lg" asChild>
               <Link href="/">
-                <div className="bg-sidebar-primary text-sidebar-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
-                  <GalleryVerticalEnd className="size-4" />
+                <div className="flex aspect-square size-9 items-center justify-center">
+                  <DataCrispy className="size-16" />
                 </div>
                 <div className="flex flex-col gap-0.5 leading-none">
-                  <span className="font-medium">Data Crispy</span>
-                  <span className="">v1.0.0</span>
+                  <span className="text-xl font-bold">Data Crispy</span>
+                  <span className="">Beta</span>
                 </div>
               </Link>
             </SidebarMenuButton>
@@ -93,12 +89,13 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
           <SidebarGroupLabel>Chat</SidebarGroupLabel>
           <SidebarMenu>
             <SidebarMenuItem>
-              <SidebarMenuButton asChild>
+              <SidebarMenuButton
+                className="w-full bg-blue-600 hover:bg-blue-700 hover:text-white"
+                asChild
+              >
                 <Link
                   href="/chat/new"
-                  className={
-                    pathname === "/chat/new" ? "bg-sidebar-accent" : ""
-                  }
+                  className="w-full bg-blue-600 text-white hover:bg-blue-700"
                 >
                   <Plus className="size-4" />
                   <span>New Chat</span>

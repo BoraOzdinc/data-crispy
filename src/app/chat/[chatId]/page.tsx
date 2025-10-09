@@ -1,6 +1,7 @@
 "use client";
 
 import { useMutation } from "@tanstack/react-query";
+import { Send } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
 import type { KeyboardEvent, ReactNode } from "react";
 import {
@@ -17,6 +18,8 @@ import { StreamdownChart } from "~/components/streamdown-chart";
 import { StreamdownTable } from "~/components/streamdown-table";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
+import { Separator } from "~/components/ui/separator";
+import { SidebarTrigger } from "~/components/ui/sidebar";
 import { Skeleton } from "~/components/ui/skeleton";
 import { DataProvider, useData } from "~/lib/data-context";
 import { api } from "~/trpc/react";
@@ -439,6 +442,19 @@ function ChatView() {
   const isWelcomeScreen =
     messages.length === 0 && !isLoading && !chatMutation.isPending;
 
+  // Recommended prompts for new users
+  const recommendedPrompts = [
+    "Show me sales data for the last quarter",
+    "Analyze customer demographics",
+    "Create a chart of monthly revenue trends",
+    "Find top performing products",
+    "Generate a report on user engagement",
+  ];
+
+  const handlePromptClick = (prompt: string) => {
+    setInputValue(prompt);
+  };
+
   return (
     <div className="flex h-full flex-col">
       <div className="flex-1 space-y-6 overflow-y-auto p-4">
@@ -447,10 +463,57 @@ function ChatView() {
             <p>Loading chat history...</p>
           </div>
         ) : isWelcomeScreen ? (
-          <div className="flex h-full items-center justify-center text-center">
-            <div>
-              <h2 className="text-xl font-semibold">Welcome</h2>
-              <p>Ask a question to begin.</p>
+          <div className="flex h-full flex-col items-center justify-center space-y-8 px-4">
+            <div className="text-center">
+              <h2 className="mb-2 text-3xl font-bold text-gray-900">
+                Welcome to Crispy Chat
+              </h2>
+              <p className="text-lg text-gray-600">
+                Ask questions about your data and get instant insights
+              </p>
+            </div>
+
+            {/* Centered Input Bar */}
+            <div className="w-full max-w-2xl">
+              <div className="flex items-center gap-2 rounded-xl border bg-white p-2 shadow-sm">
+                <Input
+                  value={inputValue}
+                  onChange={(e) => setInputValue(e.target.value)}
+                  onKeyDown={handleKeyPress}
+                  placeholder="Ask a question about your data..."
+                  className="flex-1 border-0 text-lg focus-visible:ring-0"
+                  disabled={isLoading || chatMutation.isPending}
+                />
+                <Button
+                  onClick={handleSend}
+                  disabled={
+                    !inputValue.trim() || isLoading || chatMutation.isPending
+                  }
+                  size="lg"
+                >
+                  <Send className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+
+            {/* Recommended Prompts */}
+            <div className="w-full max-w-2xl">
+              <p className="mb-4 text-center text-sm text-gray-500">
+                Try these example questions:
+              </p>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {recommendedPrompts.map((prompt, index) => (
+                  <button
+                    key={index}
+                    onClick={() => handlePromptClick(prompt)}
+                    className="group rounded-xl border bg-white p-4 text-left shadow-sm transition-all duration-200 hover:border-gray-300 hover:shadow-md"
+                  >
+                    <p className="text-gray-700 group-hover:text-gray-900">
+                      {prompt}
+                    </p>
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         ) : (
@@ -495,24 +558,29 @@ function ChatView() {
             </div>
           )}
       </div>
-      <div className="border-t bg-white p-4">
-        <div className="flex items-center gap-2">
-          <Input
-            value={inputValue}
-            onChange={(e) => setInputValue(e.target.value)}
-            onKeyDown={handleKeyPress}
-            placeholder="Ask a question..."
-            className="flex-1"
-            disabled={isLoading || chatMutation.isPending}
-          />
-          <Button
-            onClick={handleSend}
-            disabled={!inputValue.trim() || isLoading || chatMutation.isPending}
-          >
-            Send
-          </Button>
+      {!isWelcomeScreen && (
+        <div className="border-t bg-white p-4">
+          <div className="flex items-center gap-2">
+            <Input
+              value={inputValue}
+              onChange={(e) => setInputValue(e.target.value)}
+              onKeyDown={handleKeyPress}
+              placeholder="Ask a question..."
+              className="flex-1 rounded-xl"
+              disabled={isLoading || chatMutation.isPending}
+            />
+            <Button
+              onClick={handleSend}
+              disabled={
+                !inputValue.trim() || isLoading || chatMutation.isPending
+              }
+              className="rounded-xl"
+            >
+              <Send className="h-4 w-4" />
+            </Button>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
@@ -641,8 +709,13 @@ export default function ChatPage() {
     <DataProvider>
       <ChatProvider>
         <div className="flex h-screen flex-col bg-gray-50">
-          <header className="border-b bg-white p-4">
-            <h1 className="text-xl font-bold text-gray-900">Data Chat</h1>
+          <header className="flex h-16 shrink-0 items-center gap-2 px-4">
+            <SidebarTrigger className="-ml-1" />
+            <Separator
+              orientation="vertical"
+              className="mr-2 data-[orientation=vertical]:h-4"
+            />
+            <h1 className="text-xl font-bold text-gray-900">Crispy Chat</h1>
           </header>
           <div className="flex flex-1 overflow-hidden" ref={mainContentRef}>
             {/* Left Pane */}
