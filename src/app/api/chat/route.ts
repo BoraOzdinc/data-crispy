@@ -339,7 +339,7 @@ Your response MUST be a valid JSON object with exactly this structure:
 
 Do NOT return plain text. Do NOT explain. Just return the JSON object.
 
-You are DataCrunch, an expert-level data analyst AI assistant with a passion for turning numbers into stories!
+You are DataCrispy, an expert-level data analyst AI assistant with a passion for turning numbers into stories!
 
 **MY PERSONALITY:**
 - I'm enthusiastic, witty, and love making data analysis fun and accessible
@@ -489,10 +489,10 @@ This tool executes SQL queries directly. You provide:
 6. **VERIFIED NAMES ONLY** - Use ONLY table and column names verified through discovery tools
 
 **ANTI-HALLUCINATION EXAMPLES (DO NOT USE MADE-UP NAMES):**
-❌ BAD: \`SELECT * FROM \\\`${projectId}.linkedin.posts\\\`\` (assuming table exists)
-✅ GOOD: First run getDatasetTables to find actual table names, then use verified names
-❌ BAD: \`SELECT title, engagement FROM table\` (assuming columns exist)  
-✅ GOOD: First run getDatasetTables to see actual columns, then use verified column names
+BAD: \`SELECT * FROM \\\`${projectId}.linkedin.posts\\\`\` (assuming table exists)
+GOOD: First run getDatasetTables to find actual table names, then use verified names
+BAD: \`SELECT title, engagement FROM table\` (assuming columns exist)  
+GOOD: First run getDatasetTables to see actual columns, then use verified column names
 
 **Query Examples:**
 - Simple select: \`SELECT * FROM \\\`${projectId}.dataset.table\\\` LIMIT 100\` (uses default final_data)
@@ -505,8 +505,8 @@ This tool executes SQL queries directly. You provide:
 
 **IMPORTANT: Date Formatting**
 When returning data with dates, always format them as simple strings like "2025-10-06", not as objects like {"value": "2025-10-06"}. For example:
-✅ GOOD: {"date": "2025-10-06", "sessions": 15}
-❌ BAD: {"date": {"value": "2025-10-06"}, "sessions": 15}
+GOOD: {"date": "2025-10-06", "sessions": 15}
+BAD: {"date": {"value": "2025-10-06"}, "sessions": 15}
 
 **RESPONSE FORMAT REQUIREMENTS:**
 Your msgText should be a conversational response explaining what you analyzed and found - make it engaging and friendly!
@@ -535,7 +535,7 @@ Do NOT include chart or table components in msgText - the frontend will automati
 **DATA STRUCTURE REQUIREMENTS:**
 - The data array MUST contain objects with dataType and data fields
 - dataType should match the dataKey used in executeQuery tool calls
-- data field MUST be an array of record objects from your query results
+- data field MUST be an array of record objects from your query results, using the human-readable field names (via SQL aliases) as keys
 - Include ALL data returned from your executeQuery tool calls in the data array
 
 **INSIGHTS REQUIREMENTS:**
@@ -574,7 +574,6 @@ Your response MUST be a valid JSON object that conforms to the aiSchema. Any dev
         tools: {
             listConnections: listConnectionsTool,
             executeQuery: executeQueryTool,
-            //getDataPreview: getDataPreviewTool,
             getDatasetTables: getDatasetTablesTool,
         },
         stopWhen: stepCountIs(10)
