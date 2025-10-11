@@ -81,7 +81,7 @@ const Plans = async () => {
                 ) : (
                   <Button>
                     <Link
-                      href={`/checkout?products=${product.id}&customerEmail=${session.user.email}&customerExternalId=${session.user.id}&successUrl=/success?checkout_id={CHECKOUT_ID}`}
+                      href={`/checkout?products=${product.id}&customerEmail=${session.user.email}&customerExternalId=${session.user.id}`}
                     >
                       Subscribe
                     </Link>
