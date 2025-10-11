@@ -1,5 +1,6 @@
 "use client";
 
+import { Loader2 } from "lucide-react";
 import { useSession } from "next-auth/react";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
@@ -31,7 +32,11 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
       router.push("/auth/login");
       return;
     }
-
+    if (session?.user.id && !session.user.tier) {
+      console.log("AuthGuard - No plan redirecting to plans page");
+      router.push("/plans");
+      return;
+    }
     // Don't auto-redirect from auth pages - let the auth pages handle their own redirects
     // This prevents conflicts with success messages and manual redirects
   }, [session, status, router, pathname]);
@@ -40,7 +45,7 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
   if (status === "loading") {
     return (
       <div className="flex h-screen items-center justify-center">
-        <div className="h-8 w-8 animate-spin rounded-full border-b-2 border-gray-900"></div>
+        <Loader2 className="h-8 w-8 animate-spin" />
       </div>
     );
   }

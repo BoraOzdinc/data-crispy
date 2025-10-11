@@ -37,7 +37,7 @@ export default function LoginPage() {
         email,
         password,
         redirect: true,
-        callbackUrl: "/dashboard",
+        callbackUrl: "/chat/new",
       });
 
       console.log("Sign in result:", result);
@@ -72,7 +72,7 @@ export default function LoginPage() {
 
     try {
       const result = await signIn("google", {
-        callbackUrl: "/dashboard",
+        callbackUrl: "/chat/new",
         redirect: true,
       });
 

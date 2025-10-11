@@ -25,6 +25,10 @@ export const env = createEnv({
     NODE_ENV: z
       .enum(["development", "test", "production"])
       .default("development"),
+    POLAR_ACCESS_TOKEN: z.string(),
+    POLAR_SUCCESS_URL: z.string(),
+    POLAR_WEBHOOK_SECRET: z.string(),
+    POLAR_ENV: z.enum(["production", "sandbox"]),
   },
 
   /**
@@ -54,6 +58,10 @@ export const env = createEnv({
     FIVETRAN_REDIRECT_URI: process.env.FIVETRAN_REDIRECT_URI,
     FIVETRAN_WEBHOOK_SECRET: process.env.FIVETRAN_WEBHOOK_SECRET,
     NODE_ENV: process.env.NODE_ENV,
+    POLAR_ACCESS_TOKEN: process.env.POLAR_ACCESS_TOKEN,
+    POLAR_SUCCESS_URL: process.env.POLAR_SUCCESS_URL,
+    POLAR_WEBHOOK_SECRET: process.env.POLAR_WEBHOOK_SECRET,
+    POLAR_ENV: process.env.POLAR_ENV,
   },
   /**
    * Run `build` or `dev` with `SKIP_ENV_VALIDATION` to skip env validation. This is especially

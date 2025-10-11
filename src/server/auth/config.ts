@@ -23,15 +23,17 @@ declare module "next-auth" {
   interface Session extends DefaultSession {
     user: {
       id: string;
+      tier: string | null;
       // ...other properties
       // role: UserRole;
     } & DefaultSession["user"];
   }
 
-  // interface User {
-  //   // ...other properties
-  //   // role: UserRole;
-  // }
+  interface User {
+    tier?: string | null;
+    // ...other properties
+    // role: UserRole;
+  }
 }
 
 /**
@@ -84,6 +86,7 @@ export const authConfig = {
           email: user[0].email,
           name: user[0].name,
           image: user[0].image,
+          tier: user[0].tier
         };
       },
     }),
@@ -108,13 +111,30 @@ export const authConfig = {
     maxAge: 30 * 24 * 60 * 60, // 30 days
   },
   callbacks: {
-    jwt: ({ token, user }) => {
+    jwt: async ({ token, user }) => {
       if (user) {
         token.id = user.id;
         token.email = user.email;
         token.name = user.name;
         token.image = user.image;
+        if (user.tier) {
+          token.tier = user.tier;
+        }
       }
+
+      // If we don't have tier in token but have user id, fetch from database
+      if (!token.tier && token.id) {
+        const userRecord = await db
+          .select({ tier: users.tier })
+          .from(users)
+          .where(eq(users.id, token.id as string))
+          .limit(1);
+
+        if (userRecord[0]) {
+          token.tier = userRecord[0].tier;
+        }
+      }
+
       return token;
     },
     session: ({ session, token }) => {
@@ -123,6 +143,7 @@ export const authConfig = {
         session.user.email = token.email!;
         session.user.name = token.name!;
         session.user.image = token.image as string;
+        session.user.tier = (token.tier as string) || null;
       }
       return session;
     },

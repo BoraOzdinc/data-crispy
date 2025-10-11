@@ -38,7 +38,7 @@ export default function SignupPage() {
           email: email.trim().toLowerCase(),
           password,
           redirect: true,
-          callbackUrl: "/dashboard",
+          callbackUrl: "/plans",
         });
 
         // This code won't run if redirect is successful

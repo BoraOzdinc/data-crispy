@@ -12,10 +12,10 @@ export const dataCrispyChat = pgTable("data-crispy_chat", {
 }, (table) => [
 	index("chat_user_id_idx").using("btree", table.userId.asc().nullsLast().op("text_ops")),
 	foreignKey({
-			columns: [table.userId],
-			foreignColumns: [dataCrispyUser.id],
-			name: "data-crispy_chat_userId_data-crispy_user_id_fk"
-		}),
+		columns: [table.userId],
+		foreignColumns: [dataCrispyUser.id],
+		name: "data-crispy_chat_userId_data-crispy_user_id_fk"
+	}),
 ]);
 
 export const dataCrispyMessage = pgTable("data-crispy_message", {
@@ -36,10 +36,10 @@ export const dataCrispyMessage = pgTable("data-crispy_message", {
 }, (table) => [
 	index("message_chat_id_idx").using("btree", table.chatId.asc().nullsLast().op("text_ops")),
 	foreignKey({
-			columns: [table.chatId],
-			foreignColumns: [dataCrispyChat.id],
-			name: "data-crispy_message_chatId_data-crispy_chat_id_fk"
-		}).onDelete("cascade"),
+		columns: [table.chatId],
+		foreignColumns: [dataCrispyChat.id],
+		name: "data-crispy_message_chatId_data-crispy_chat_id_fk"
+	}).onDelete("cascade"),
 ]);
 
 export const dataCrispyConnectorTypeSupportedFeature = pgTable("data-crispy_connector_type_supported_feature", {
@@ -49,10 +49,10 @@ export const dataCrispyConnectorTypeSupportedFeature = pgTable("data-crispy_conn
 	notes: text().notNull(),
 }, (table) => [
 	foreignKey({
-			columns: [table.connectorTypeId],
-			foreignColumns: [dataCrispyConnectorType.id],
-			name: "data-crispy_connector_type_supported_feature_connectorTypeId_da"
-		}).onDelete("cascade"),
+		columns: [table.connectorTypeId],
+		foreignColumns: [dataCrispyConnectorType.id],
+		name: "data-crispy_connector_type_supported_feature_connectorTypeId_da"
+	}).onDelete("cascade"),
 ]);
 
 export const dataCrispyConnectorType = pgTable("data-crispy_connector_type", {
@@ -77,10 +77,10 @@ export const dataCrispyConnectorTypeIcon = pgTable("data-crispy_connector_type_i
 	order: integer().notNull(),
 }, (table) => [
 	foreignKey({
-			columns: [table.connectorTypeId],
-			foreignColumns: [dataCrispyConnectorType.id],
-			name: "data-crispy_connector_type_icon_connectorTypeId_data-crispy_con"
-		}).onDelete("cascade"),
+		columns: [table.connectorTypeId],
+		foreignColumns: [dataCrispyConnectorType.id],
+		name: "data-crispy_connector_type_icon_connectorTypeId_data-crispy_con"
+	}).onDelete("cascade"),
 ]);
 
 export const dataCrispySession = pgTable("data-crispy_session", {
@@ -90,10 +90,10 @@ export const dataCrispySession = pgTable("data-crispy_session", {
 }, (table) => [
 	index("t_user_id_idx").using("btree", table.userId.asc().nullsLast().op("text_ops")),
 	foreignKey({
-			columns: [table.userId],
-			foreignColumns: [dataCrispyUser.id],
-			name: "data-crispy_session_userId_data-crispy_user_id_fk"
-		}),
+		columns: [table.userId],
+		foreignColumns: [dataCrispyUser.id],
+		name: "data-crispy_session_userId_data-crispy_user_id_fk"
+	}),
 ]);
 
 export const dataCrispyConnection = pgTable("data-crispy_connection", {
@@ -109,10 +109,10 @@ export const dataCrispyConnection = pgTable("data-crispy_connection", {
 	succeededAt: timestamp({ withTimezone: true, mode: 'string' }),
 }, (table) => [
 	foreignKey({
-			columns: [table.userId],
-			foreignColumns: [dataCrispyUser.id],
-			name: "data-crispy_connection_userId_data-crispy_user_id_fk"
-		}),
+		columns: [table.userId],
+		foreignColumns: [dataCrispyUser.id],
+		name: "data-crispy_connection_userId_data-crispy_user_id_fk"
+	}),
 ]);
 
 export const dataCrispyUser = pgTable("data-crispy_user", {
@@ -129,7 +129,7 @@ export const dataCrispyVerificationToken = pgTable("data-crispy_verification_tok
 	token: varchar({ length: 255 }).notNull(),
 	expires: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
 }, (table) => [
-	primaryKey({ columns: [table.identifier, table.token], name: "data-crispy_verification_token_identifier_token_pk"}),
+	primaryKey({ columns: [table.identifier, table.token], name: "data-crispy_verification_token_identifier_token_pk" }),
 ]);
 
 export const dataCrispyAccount = pgTable("data-crispy_account", {
@@ -147,9 +147,9 @@ export const dataCrispyAccount = pgTable("data-crispy_account", {
 }, (table) => [
 	index("account_user_id_idx").using("btree", table.userId.asc().nullsLast().op("text_ops")),
 	foreignKey({
-			columns: [table.userId],
-			foreignColumns: [dataCrispyUser.id],
-			name: "data-crispy_account_userId_data-crispy_user_id_fk"
-		}),
-	primaryKey({ columns: [table.provider, table.providerAccountId], name: "data-crispy_account_provider_providerAccountId_pk"}),
+		columns: [table.userId],
+		foreignColumns: [dataCrispyUser.id],
+		name: "data-crispy_account_userId_data-crispy_user_id_fk"
+	}),
+	primaryKey({ columns: [table.provider, table.providerAccountId], name: "data-crispy_account_provider_providerAccountId_pk" }),
 ]);

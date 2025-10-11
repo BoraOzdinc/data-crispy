@@ -1,24 +1,20 @@
 "use client";
 
-import {
-  ChevronRight,
-  History,
-  LogOut,
-  MessageSquare,
-  Plus,
-  User,
-} from "lucide-react";
+import { FileText, Globe, LogOut, Plus, User } from "lucide-react";
 import { signOut, useSession } from "next-auth/react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import * as React from "react";
 
-import { Avatar, AvatarFallback, AvatarImage } from "~/components/ui/avatar";
+import { Avatar } from "~/components/ui/avatar";
 import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "~/components/ui/collapsible";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "~/components/ui/dropdown-menu";
 import {
   Sidebar,
   SidebarContent,
@@ -29,28 +25,9 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
-  SidebarMenuSub,
-  SidebarMenuSubButton,
-  SidebarMenuSubItem,
 } from "~/components/ui/sidebar";
 import { api } from "~/trpc/react";
 import DataCrispy from "./DataCrispyLogo";
-
-// This is sample data.
-const data = {
-  navMain: [
-    {
-      title: "Platform",
-      url: "#",
-      items: [
-        {
-          title: "Connections",
-          url: "/connections",
-        },
-      ],
-    },
-  ],
-};
 
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const pathname = usePathname();
@@ -65,163 +42,174 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   };
 
   return (
-    <Sidebar variant="floating" {...props}>
-      <SidebarHeader>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton size="lg" asChild>
-              <Link href="/">
-                <div className="flex aspect-square size-9 items-center justify-center">
-                  <DataCrispy className="size-16" />
-                </div>
-                <div className="flex flex-col gap-0.5 leading-none">
-                  <span className="text-xl font-bold">Data Crispy</span>
-                  <span className="">Beta</span>
-                </div>
-              </Link>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
+    <Sidebar variant="sidebar" {...props}>
+      <SidebarHeader className="border-b px-4 py-3">
+        <div className="flex items-center gap-2">
+          <div className="flex size-6 items-center justify-center rounded">
+            <DataCrispy className="text-white" />
+          </div>
+          <span className="text-base font-semibold">DataCrispy</span>
+        </div>
       </SidebarHeader>
-      <SidebarContent>
-        {/* Chat Section */}
+      <SidebarContent className="px-3 py-4">
+        {/* New Chat Button */}
+        <div className="mb-4">
+          <SidebarMenuButton
+            className="w-full justify-start gap-2 bg-blue-600 text-white hover:bg-blue-700 hover:text-white"
+            asChild
+          >
+            <Link href="/chat/new">
+              <Plus className="size-4" />
+              <span>New chat</span>
+            </Link>
+          </SidebarMenuButton>
+        </div>
+        {/* 
+       
         <SidebarGroup>
-          <SidebarGroupLabel>Chat</SidebarGroupLabel>
-          <SidebarMenu>
-            <SidebarMenuItem>
-              <SidebarMenuButton
-                className="w-full bg-blue-600 hover:bg-blue-700 hover:text-white"
-                asChild
-              >
-                <Link
-                  href="/chat/new"
-                  className="w-full bg-blue-600 text-white hover:bg-blue-700"
-                >
-                  <Plus className="size-4" />
-                  <span>New Chat</span>
-                </Link>
+          <Collapsible defaultOpen={false} className="group/collapsible">
+            <CollapsibleTrigger asChild>
+              <SidebarMenuButton className="w-full justify-start hover:bg-gray-100">
+                <ChevronRight className="size-4 transition-transform group-data-[state=open]/collapsible:rotate-90" />
+                <Folder className="size-4" />
+                <span>Folders</span>
               </SidebarMenuButton>
-            </SidebarMenuItem>
-          </SidebarMenu>
-        </SidebarGroup>
-
-        {/* Recent Chats */}
-        <SidebarGroup>
-          <Collapsible defaultOpen className="group/collapsible">
-            <SidebarMenuItem>
-              <CollapsibleTrigger asChild>
-                <SidebarMenuButton>
-                  <MessageSquare className="size-4" />
-                  <span>Recent Chats</span>
-                  <ChevronRight className="ml-auto transition-transform group-data-[state=open]/collapsible:rotate-90" />
-                </SidebarMenuButton>
-              </CollapsibleTrigger>
-              <CollapsibleContent>
-                <SidebarMenuSub>
-                  {isLoading ? (
-                    <SidebarMenuSubItem>
-                      <div className="text-muted-foreground px-2 py-1.5 text-sm">
-                        Loading...
-                      </div>
-                    </SidebarMenuSubItem>
-                  ) : recentChats.length === 0 ? (
-                    <SidebarMenuSubItem>
-                      <div className="text-muted-foreground px-2 py-1.5 text-sm">
-                        No chats yet
-                      </div>
-                    </SidebarMenuSubItem>
-                  ) : (
-                    <>
-                      {recentChats.map((chat) => (
-                        <SidebarMenuSubItem key={chat.id}>
-                          <SidebarMenuSubButton
-                            asChild
-                            isActive={pathname === `/chat/${chat.id}`}
-                          >
-                            <Link href={`/chat/${chat.id}`}>
-                              <span className="truncate">
-                                {chat.title ?? "Untitled Chat"}
-                              </span>
-                            </Link>
-                          </SidebarMenuSubButton>
-                        </SidebarMenuSubItem>
-                      ))}
-                      {chats && chats.length > 5 && (
-                        <SidebarMenuSubItem>
-                          <SidebarMenuSubButton asChild>
-                            <Link
-                              href="/history"
-                              className="text-muted-foreground hover:text-foreground"
-                            >
-                              <History className="size-4" />
-                              <span>Show all ({chats.length})</span>
-                            </Link>
-                          </SidebarMenuSubButton>
-                        </SidebarMenuSubItem>
-                      )}
-                    </>
-                  )}
-                </SidebarMenuSub>
-              </CollapsibleContent>
-            </SidebarMenuItem>
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+              <SidebarMenuSub className="mt-1 ml-6">
+              </SidebarMenuSub>
+            </CollapsibleContent>
           </Collapsible>
+        </SidebarGroup> 
+        
+        */}
+
+        {/* Reports Section */}
+        <SidebarGroup>
+          <SidebarMenuButton
+            className="w-full justify-between hover:bg-gray-100"
+            disabled
+          >
+            <div className="flex items-center gap-2">
+              <FileText className="size-4" />
+              <span>Reports</span>
+            </div>
+            <span className="text-xs text-gray-400">soon</span>
+          </SidebarMenuButton>
         </SidebarGroup>
 
-        {/* Navigation */}
-        <SidebarGroup>
-          <SidebarGroupLabel>Platform</SidebarGroupLabel>
-          <SidebarMenu className="gap-2">
-            {data.navMain.map((item) => (
-              <SidebarMenuItem key={item.title}>
-                {item.items?.length ? (
-                  <SidebarMenuSub className="ml-0 border-l-0 px-1.5">
-                    {item.items.map((subItem) => (
-                      <SidebarMenuSubItem key={subItem.title}>
-                        <SidebarMenuSubButton
-                          asChild
-                          isActive={pathname === subItem.url}
-                        >
-                          <Link href={subItem.url}>{subItem.title}</Link>
-                        </SidebarMenuSubButton>
-                      </SidebarMenuSubItem>
-                    ))}
-                  </SidebarMenuSub>
-                ) : null}
+        {/* Recents Section */}
+        <SidebarGroup className="mt-6">
+          <SidebarGroupLabel className="px-2 text-xs font-semibold text-gray-500 uppercase">
+            Recents
+          </SidebarGroupLabel>
+          <SidebarMenu className="mt-2">
+            {isLoading ? (
+              <SidebarMenuItem>
+                <div className="px-2 py-1.5 text-sm text-gray-500">
+                  Loading...
+                </div>
               </SidebarMenuItem>
-            ))}
+            ) : recentChats.length === 0 ? (
+              <SidebarMenuItem>
+                <div className="px-2 py-1.5 text-sm text-gray-500">
+                  No chats yet
+                </div>
+              </SidebarMenuItem>
+            ) : (
+              <>
+                {recentChats.map((chat) => (
+                  <SidebarMenuItem key={chat.id}>
+                    <SidebarMenuButton
+                      asChild
+                      isActive={pathname === `/chat/${chat.id}`}
+                      className="hover:bg-gray-100"
+                    >
+                      <Link href={`/chat/${chat.id}`}>
+                        <span className="truncate text-sm">
+                          {chat.title ?? "Untitled Chat"}
+                        </span>
+                      </Link>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
+              </>
+            )}
           </SidebarMenu>
+        </SidebarGroup>
+
+        {/* Spacer to push footer to bottom */}
+        <div className="flex-1" />
+
+        {/* Connectors Section */}
+        <SidebarGroup className="border-t pt-4">
+          <SidebarMenuButton
+            asChild
+            className="w-full justify-start hover:bg-gray-100"
+          >
+            <Link href="/connections">
+              <Globe className="size-4" />
+              <span>Connectors</span>
+            </Link>
+          </SidebarMenuButton>
         </SidebarGroup>
       </SidebarContent>
-      <SidebarFooter>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <div className="flex items-center gap-2 px-2 py-1.5">
-              <Avatar className="h-8 w-8">
-                <AvatarImage
-                  src={session?.user?.image ?? ""}
-                  alt={session?.user?.name ?? ""}
-                />
-                <AvatarFallback>
-                  <User className="h-4 w-4" />
-                </AvatarFallback>
-              </Avatar>
-              <div className="flex flex-col gap-0.5 leading-none">
-                <span className="text-sm font-medium">
-                  {session?.user?.name ?? "User"}
-                </span>
-                <span className="text-muted-foreground text-xs">
-                  {session?.user?.email}
-                </span>
+      <SidebarFooter className="border-t p-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <Avatar className="h-9 w-9">
+              <div className="flex h-full w-full items-center justify-center rounded-full bg-blue-600 text-sm font-semibold text-white">
+                {session?.user?.name?.charAt(0)?.toUpperCase() ?? "D"}
               </div>
+            </Avatar>
+            <div className="flex flex-col">
+              <span className="text-sm font-medium">
+                {session?.user?.name ?? "Duygu"}
+              </span>
+              <span className="text-xs text-gray-500">
+                {session?.user?.tier
+                  ? session.user.tier.charAt(0).toUpperCase() +
+                    session.user.tier.slice(1) +
+                    " plan"
+                  : "Free plan"}
+              </span>
             </div>
-          </SidebarMenuItem>
-          <SidebarMenuItem>
-            <SidebarMenuButton onClick={handleSignOut}>
-              <LogOut className="size-4" />
-              <span>Sign out</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
+          </div>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button className="flex size-8 items-center justify-center rounded hover:bg-gray-100">
+                <User className="size-4" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-48">
+              <DropdownMenuLabel>My Account</DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem asChild>
+                <Link href="/profile" className="cursor-pointer">
+                  <User className="mr-2 size-4" />
+                  Profile
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <a
+                  href={`/portal?customer_id=${session?.user?.id}&theme=light`}
+                  className="flex cursor-pointer items-center"
+                >
+                  <FileText className="mr-2 size-4" />
+                  Customer Portal
+                </a>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={handleSignOut}
+                className="cursor-pointer text-red-600 focus:text-red-600"
+              >
+                <LogOut className="mr-2 size-4" />
+                Sign out
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
       </SidebarFooter>
     </Sidebar>
   );

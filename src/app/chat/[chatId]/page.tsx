@@ -29,7 +29,15 @@ type ChatResponse = {
   chatId?: string;
   msgText: string;
   generatedInsights?: string;
-  data: Record<string, Record<string, unknown>[]>;
+  data: Array<{
+    dataType: string;
+    chartTitle: string;
+    data: Record<string, unknown>[];
+  }>;
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  steps?: string[];
 };
 
 // Message structure for displaying in the chat history
@@ -114,49 +122,46 @@ function AnalysisPane() {
 
         {/* Data Visualizations */}
         <div className="space-y-4">
-          {Object.entries(latestResponse.data).map(([dataKey, data]) => {
-            // Ensure data is an array
-            const dataArray = Array.isArray(data) ? data : [];
+          {latestResponse.data.map((dataItem, index) => {
+            const { dataType, chartTitle, data: dataArray } = dataItem;
 
-            if (dataArray.length === 0) {
+            if (!Array.isArray(dataArray) || dataArray.length === 0) {
               return null;
             }
 
             // Handle table data
-            if (dataKey === "table_data" || dataKey === "final_data") {
+            if (dataType === "table_data" || dataType === "final_data") {
               return (
                 <div
-                  key={dataKey}
+                  key={`${dataType}-${index}`}
                   className="rounded-lg bg-white p-6 shadow-sm"
                 >
                   <StreamdownTable
-                    dataKey={dataKey}
+                    dataKey={dataType}
                     data={dataArray}
                     title={
-                      dataKey === "table_data" ? "Data Table" : "Query Results"
+                      chartTitle ||
+                      (dataType === "table_data"
+                        ? "Data Table"
+                        : "Query Results")
                     }
                   />
                 </div>
               );
             }
 
-            // Handle chart data based on the dataKey naming convention
-            if (dataKey.includes("chart_data")) {
+            // Handle chart data based on the dataType naming convention
+            if (dataType.includes("chart_data")) {
               let chartType: "bar" | "line" | "pie" | "doughnut" = "bar";
-              let chartTitle = "Chart";
 
-              if (dataKey.includes("pie")) {
+              if (dataType.includes("pie")) {
                 chartType = "pie";
-                chartTitle = "Pie Chart";
-              } else if (dataKey.includes("line")) {
+              } else if (dataType.includes("line")) {
                 chartType = "line";
-                chartTitle = "Line Chart";
-              } else if (dataKey.includes("doughnut")) {
+              } else if (dataType.includes("doughnut")) {
                 chartType = "doughnut";
-                chartTitle = "Doughnut Chart";
-              } else if (dataKey.includes("bar")) {
+              } else if (dataType.includes("bar")) {
                 chartType = "bar";
-                chartTitle = "Bar Chart";
               }
 
               // Try to infer appropriate fields from the data
@@ -182,11 +187,11 @@ function AnalysisPane() {
                   if (nameField && valueField) {
                     return (
                       <div
-                        key={dataKey}
+                        key={`${dataType}-${index}`}
                         className="rounded-lg bg-white p-6 shadow-sm"
                       >
                         <StreamdownChart
-                          dataKey={dataKey}
+                          dataKey={dataType}
                           data={dataArray}
                           type={chartType}
                           title={chartTitle}
@@ -217,11 +222,11 @@ function AnalysisPane() {
                   if (xField && yFields.length > 0) {
                     return (
                       <div
-                        key={dataKey}
+                        key={`${dataType}-${index}`}
                         className="rounded-lg bg-white p-6 shadow-sm"
                       >
                         <StreamdownChart
-                          dataKey={dataKey}
+                          dataKey={dataType}
                           data={dataArray}
                           type={chartType}
                           title={chartTitle}
@@ -241,13 +246,19 @@ function AnalysisPane() {
 
             // If it doesn't match any specific pattern, show as a table
             return (
-              <div key={dataKey} className="rounded-lg bg-white p-6 shadow-sm">
+              <div
+                key={`${dataType}-${index}`}
+                className="rounded-lg bg-white p-6 shadow-sm"
+              >
                 <StreamdownTable
-                  dataKey={dataKey}
+                  dataKey={dataType}
                   data={dataArray}
-                  title={dataKey
-                    .replace(/_/g, " ")
-                    .replace(/\b\w/g, (l) => l.toUpperCase())}
+                  title={
+                    chartTitle ||
+                    dataType
+                      .replace(/_/g, " ")
+                      .replace(/\b\w/g, (l) => l.toUpperCase())
+                  }
                 />
               </div>
             );
@@ -366,14 +377,24 @@ function ChatView() {
   // Update latest response when lastAssistantData changes
   useEffect(() => {
     if (lastAssistantData) {
+      // Transform old format to new format
+      const transformedData = Object.entries(
+        lastAssistantData.responseData as Record<
+          string,
+          Record<string, unknown>[]
+        >,
+      ).map(([dataType, data]) => ({
+        dataType,
+        chartTitle: dataType
+          .replace(/_/g, " ")
+          .replace(/\b\w/g, (l) => l.toUpperCase()),
+        data: Array.isArray(data) ? data : [],
+      }));
+
       setLatestResponse({
         msgText: lastAssistantData.msgText,
         generatedInsights: lastAssistantData.generatedInsights,
-        data:
-          (lastAssistantData.responseData as Record<
-            string,
-            Record<string, unknown>[]
-          >) || {},
+        data: transformedData,
       });
     }
   }, [lastAssistantData, setLatestResponse]);
@@ -410,6 +431,17 @@ function ChatView() {
         setData(key, typedData);
       });
 
+      // Transform data to new format for latestResponse
+      const transformedData = Object.entries(result.data).map(
+        ([dataType, data]) => ({
+          dataType,
+          chartTitle: dataType
+            .replace(/_/g, " ")
+            .replace(/\b\w/g, (l) => l.toUpperCase()),
+          data: Array.isArray(data) ? data : [],
+        }),
+      );
+
       // Add AI response to messages for chat display
       const aiMessage: Message = {
         id: crypto.randomUUID(),
@@ -420,7 +452,10 @@ function ChatView() {
       setMessages((prev: Message[]) => [...prev, aiMessage]);
 
       // Set the latest response for the right pane
-      setLatestResponse(result);
+      setLatestResponse({
+        ...result,
+        data: transformedData,
+      });
     } catch (error) {
       console.error("Chat error:", error);
       setLatestResponse(null);

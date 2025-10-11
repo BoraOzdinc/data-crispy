@@ -27,6 +27,8 @@ export const users = createTable("user", (d) => ({
     .default(sql`CURRENT_TIMESTAMP`),
   image: d.varchar({ length: 255 }),
   password: d.varchar({ length: 255 }), // For credentials authentication
+  tier: d.varchar({ length: 50 }), // free, pro, enterprise, null
+  polarCustomerId: d.varchar({ length: 255 }), // Polar Customer ID
 }));
 
 export const usersRelations = relations(users, ({ many }) => ({
