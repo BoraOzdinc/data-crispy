@@ -92,6 +92,13 @@
       "when": 1760125703672,
       "tag": "0012_cynical_domino",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1760182493086,
+      "tag": "0013_naive_supreme_intelligence",
+      "breakpoints": true
     }
   ]
 }
