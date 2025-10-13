@@ -41,7 +41,6 @@ export default async function ProfilePage() {
 
       <main className="flex-1 overflow-y-auto p-6">
         <div className="mx-auto max-w-4xl space-y-8">
-
           {/* Profile Information Card */}
           <div className="bg-card rounded-lg border p-6 shadow-sm">
             <h3 className="mb-4 text-xl font-semibold">Account Information</h3>

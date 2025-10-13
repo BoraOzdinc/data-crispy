@@ -345,99 +345,98 @@ export default function Connections() {
       </header>
       <main className="flex-1 overflow-y-auto p-8">
         <div className="mx-auto w-full">
+          {/* Search Bar */}
+          <div className="relative mb-8">
+            <Search className="absolute top-1/2 left-3 h-5 w-5 -translate-y-1/2 text-gray-400" />
+            <Input
+              type="text"
+              placeholder="Search for a connector..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="pl-10"
+            />
+          </div>
 
-        {/* Search Bar */}
-        <div className="relative mb-8">
-          <Search className="absolute top-1/2 left-3 h-5 w-5 -translate-y-1/2 text-gray-400" />
-          <Input
-            type="text"
-            placeholder="Search for a connector..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="pl-10"
-          />
-        </div>
+          {/* Connected Connectors */}
+          {connectedSources.length > 0 && (
+            <div className="mb-8">
+              <h2 className="mb-4 text-xl font-semibold">Connected</h2>
+              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                {connectedSources.map((source) => {
+                  const connectionData = connectionList.find(
+                    (conn) => conn.serviceName === source.id,
+                  );
+                  return (
+                    <ConnectorCard
+                      key={source.id}
+                      connector={source}
+                      isConnected={true}
+                      isAuthenticating={false}
+                      onConnect={() => undefined}
+                      connectionData={connectionData}
+                      onSync={handleSync}
+                      onComplete={handleComplete}
+                      onDelete={handleDelete}
+                      isSyncing={syncConnection.isPending}
+                      isCompleting={getConnectCard.isPending}
+                      isDeleting={deleteConnection.isPending}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
-        {/* Connected Connectors */}
-        {connectedSources.length > 0 && (
-          <div className="mb-8">
-            <h2 className="mb-4 text-xl font-semibold">Connected</h2>
-            <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-              {connectedSources.map((source) => {
-                const connectionData = connectionList.find(
-                  (conn) => conn.serviceName === source.id,
-                );
-                return (
+          {/* Recommended Connectors */}
+          {recommendedSources.length > 0 && (
+            <div className="mb-8">
+              <h2 className="mb-4 text-xl font-semibold">Recommended</h2>
+              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                {recommendedSources.map((source) => (
                   <ConnectorCard
                     key={source.id}
                     connector={source}
-                    isConnected={true}
-                    isAuthenticating={false}
-                    onConnect={() => undefined}
-                    connectionData={connectionData}
-                    onSync={handleSync}
-                    onComplete={handleComplete}
-                    onDelete={handleDelete}
-                    isSyncing={syncConnection.isPending}
-                    isCompleting={getConnectCard.isPending}
-                    isDeleting={deleteConnection.isPending}
+                    isConnected={false}
+                    isAuthenticating={
+                      createConnection.isPending &&
+                      createConnection.variables?.serviceName === source.id
+                    }
+                    onConnect={() => handleConnect(source.id)}
                   />
-                );
-              })}
+                ))}
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {/* Recommended Connectors */}
-        {recommendedSources.length > 0 && (
-          <div className="mb-8">
-            <h2 className="mb-4 text-xl font-semibold">Recommended</h2>
-            <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-              {recommendedSources.map((source) => (
-                <ConnectorCard
-                  key={source.id}
-                  connector={source}
-                  isConnected={false}
-                  isAuthenticating={
-                    createConnection.isPending &&
-                    createConnection.variables?.serviceName === source.id
-                  }
-                  onConnect={() => handleConnect(source.id)}
-                />
-              ))}
+          {/* Paid Connectors */}
+          {paidSources.length > 0 && (
+            <div className="mb-8">
+              <h2 className="mb-4 text-xl font-semibold">Paid Connectors</h2>
+              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                {paidSources.map((source) => (
+                  <ConnectorCard
+                    key={source.id}
+                    connector={source}
+                    isConnected={false}
+                    isAuthenticating={
+                      createConnection.isPending &&
+                      createConnection.variables?.serviceName === source.id
+                    }
+                    onConnect={() => handleConnect(source.id)}
+                  />
+                ))}
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {/* Paid Connectors */}
-        {paidSources.length > 0 && (
-          <div className="mb-8">
-            <h2 className="mb-4 text-xl font-semibold">Paid Connectors</h2>
-            <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-              {paidSources.map((source) => (
-                <ConnectorCard
-                  key={source.id}
-                  connector={source}
-                  isConnected={false}
-                  isAuthenticating={
-                    createConnection.isPending &&
-                    createConnection.variables?.serviceName === source.id
-                  }
-                  onConnect={() => handleConnect(source.id)}
-                />
-              ))}
+          {/* No Results */}
+          {filteredSources.length === 0 && (
+            <div className="py-12 text-center">
+              <p className="text-gray-600">
+                No connectors found matching your search.
+              </p>
             </div>
-          </div>
-        )}
-
-        {/* No Results */}
-        {filteredSources.length === 0 && (
-          <div className="py-12 text-center">
-            <p className="text-gray-600">
-              No connectors found matching your search.
-            </p>
-          </div>
-        )}
+          )}
         </div>
       </main>
     </div>
