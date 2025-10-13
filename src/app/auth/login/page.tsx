@@ -31,8 +31,6 @@ export default function LoginPage() {
     setSuccess("");
 
     try {
-      console.log("Attempting sign in with:", { email, redirect: true });
-
       const result = await signIn("credentials", {
         email,
         password,
@@ -40,11 +38,8 @@ export default function LoginPage() {
         callbackUrl: "/chat/new",
       });
 
-      console.log("Sign in result:", result);
-
       // This code will only run if redirect is false and there's an error
       if (result?.error) {
-        console.log("Sign in error:", result.error);
         if (result.error === "CredentialsSignin") {
           setError(
             "Invalid email or password. Please check your credentials and try again.",
@@ -53,7 +48,6 @@ export default function LoginPage() {
           setError("Authentication failed. Please try again.");
         }
       } else {
-        console.log("Sign in successful, should redirect...");
         setSuccess("✅ Sign in successful! Redirecting to dashboard...");
       }
     } catch {

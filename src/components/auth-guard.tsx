@@ -13,27 +13,16 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
 
   useEffect(() => {
-    console.log(
-      "AuthGuard - Status:",
-      status,
-      "Session:",
-      !!session,
-      "Path:",
-      pathname,
-    );
-
     if (status === "loading") return; // Still loading
 
     const isPublicPath = publicPaths.includes(pathname);
 
     // Only redirect to login if not authenticated and not on public path
     if (!session && !isPublicPath) {
-      console.log("AuthGuard - Redirecting to login");
       router.push("/auth/login");
       return;
     }
     if (session?.user.id && !session.user.tier) {
-      console.log("AuthGuard - No plan redirecting to plans page");
       router.push("/plans");
       return;
     }

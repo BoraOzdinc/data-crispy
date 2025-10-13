@@ -15,7 +15,6 @@ import { polar } from "~/lib/polar";
 import { auth } from "~/server/auth";
 const Plans = async () => {
   const session = await auth();
-  console.log(session);
 
   if (!session?.user?.id) {
     redirect("/auth/login");

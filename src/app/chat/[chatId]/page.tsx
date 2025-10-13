@@ -625,7 +625,6 @@ function ChatView() {
       localStorage.removeItem(`chat-loading-${chatId}`);
     }
   };
-  console.log(loadedMessages);
 
   const handleKeyPress = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {

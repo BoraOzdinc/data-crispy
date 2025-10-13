@@ -284,7 +284,6 @@ export default function Connections() {
           refreshStatus.mutateAsync({ connectionId: conn.id }),
         ),
       );
-      console.log("All connection statuses refreshed successfully");
     } catch (error) {
       console.error("Failed to refresh statuses:", error);
     } finally {
