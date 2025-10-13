@@ -11,6 +11,8 @@ import {
   CardHeader,
   CardTitle,
 } from "~/components/ui/card";
+import { Separator } from "~/components/ui/separator";
+import { SidebarTrigger } from "~/components/ui/sidebar";
 import { polar } from "~/lib/polar";
 import { auth } from "~/server/auth";
 import { db } from "~/server/db";
@@ -88,8 +90,15 @@ export default async function SuccessPage({
   }
 
   return (
-    <div className="flex min-h-screen w-full items-center justify-center p-4">
-      <div className="w-full max-w-2xl space-y-8">
+    <div className="flex min-h-screen w-full flex-col justify-center p-4">
+      <header className="flex h-16 shrink-0 items-center gap-2 px-4">
+        <SidebarTrigger className="-ml-1" />
+        <Separator
+          orientation="vertical"
+          className="mr-2 data-[orientation=vertical]:h-4"
+        />
+      </header>
+      <div className="flex w-full flex-col items-center space-y-8">
         {/* Success Icon and Header */}
         <div className="flex flex-col items-center text-center">
           <div className="mb-6 flex h-20 w-20 items-center justify-center rounded-full bg-green-100">
@@ -104,7 +113,7 @@ export default async function SuccessPage({
         </div>
 
         {/* Main Content Card */}
-        <Card className="border-2 shadow-lg">
+        <Card className="max-w-2xl border-2 shadow-lg">
           <CardHeader className="text-center">
             <CardTitle className="text-2xl">Welcome to Data Crispy!</CardTitle>
             <CardDescription className="text-base">

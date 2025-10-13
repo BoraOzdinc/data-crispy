@@ -14,6 +14,8 @@ import {
   DialogTitle,
 } from "~/components/ui/dialog";
 import { Input } from "~/components/ui/input";
+import { Separator } from "~/components/ui/separator";
+import { SidebarTrigger } from "~/components/ui/sidebar";
 import { api, type RouterOutputs } from "~/trpc/react";
 import {
   useCreateConnection,
@@ -321,24 +323,22 @@ export default function Connections() {
   return (
     <main className="flex min-h-screen w-full flex-col p-8">
       <div className="mx-auto w-full max-w-7xl">
+        <header className="flex shrink-0 items-center gap-2">
+          <SidebarTrigger className="-ml-1" />
+          <Separator
+            orientation="vertical"
+            className="mr-2 data-[orientation=vertical]:h-4"
+          />
+        </header>
         {/* Header */}
-        <div className="mb-8 flex items-center justify-between">
+        <div className="mb-8 flex flex-col items-center justify-between gap-2 md:flex-row">
           <div>
             <h1 className="mb-2 text-3xl font-bold">Manage Connectors</h1>
-            <p className="text-gray-600">Add or manage your data sources.</p>
+            <p className="text-muted-foreground">
+              Add or manage your data sources.
+            </p>
           </div>
-          {/* <Button
-            variant="outline"
-            size="default"
-            onClick={() => void handleSyncAll()}
-            disabled={refreshingStatus || connectionList.length === 0}
-            className="gap-2"
-          >
-            <RefreshCw
-              className={`h-4 w-4 ${refreshingStatus ? "animate-spin" : ""}`}
-            />
-            Sync All
-          </Button> */}
+
           <Button
             variant="outline"
             size="default"

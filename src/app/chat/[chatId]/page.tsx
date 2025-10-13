@@ -89,7 +89,167 @@ function useChatMutation() {
   });
 }
 
-// This component will render the insights and charts/tables in the right pane
+// Component to render insights and visualizations
+function AnalysisContent({ response }: { response: ChatResponse }) {
+  return (
+    <div className="mt-3 space-y-3">
+      {/* Insights Section */}
+      {response.generatedInsights && (
+        <div className="rounded-lg border bg-gray-50 p-3">
+          <h4 className="mb-2 text-xs font-semibold text-gray-700">
+            Generated Insights
+          </h4>
+          <div className="prose prose-sm max-w-none text-xs">
+            <Streamdown>{response.generatedInsights}</Streamdown>
+          </div>
+        </div>
+      )}
+
+      {/* Data Visualizations */}
+      {response.data.map((dataItem, index) => {
+        const { dataType, chartTitle, data: dataArray } = dataItem;
+
+        if (!Array.isArray(dataArray) || dataArray.length === 0) {
+          return null;
+        }
+
+        // Handle table data
+        if (dataType === "table_data" || dataType === "final_data") {
+          return (
+            <div
+              key={`${dataType}-${index}`}
+              className="rounded-lg bg-white p-3 shadow-sm"
+            >
+              <StreamdownTable
+                dataKey={dataType}
+                data={dataArray}
+                title={
+                  chartTitle ||
+                  (dataType === "table_data" ? "Data Table" : "Query Results")
+                }
+              />
+            </div>
+          );
+        }
+
+        // Handle chart data based on the dataType naming convention
+        if (dataType.includes("chart_data")) {
+          let chartType: "bar" | "line" | "pie" | "doughnut" = "bar";
+
+          if (dataType.includes("pie")) {
+            chartType = "pie";
+          } else if (dataType.includes("line")) {
+            chartType = "line";
+          } else if (dataType.includes("doughnut")) {
+            chartType = "doughnut";
+          } else if (dataType.includes("bar")) {
+            chartType = "bar";
+          }
+
+          // Try to infer appropriate fields from the data
+          const sampleData = dataArray[0];
+          if (sampleData && typeof sampleData === "object") {
+            const fields = Object.keys(sampleData);
+
+            // For pie/doughnut charts, we typically want a name/value pair
+            if (chartType === "pie" || chartType === "doughnut") {
+              const nameField =
+                fields.find(
+                  (f) =>
+                    f.toLowerCase().includes("name") ||
+                    f.toLowerCase().includes("category") ||
+                    f.toLowerCase().includes("status") ||
+                    f.toLowerCase().includes("type"),
+                ) ?? fields[0];
+
+              const valueField = fields.find(
+                (f) => f !== nameField && typeof sampleData[f] === "number",
+              );
+
+              if (nameField && valueField) {
+                return (
+                  <div
+                    key={`${dataType}-${index}`}
+                    className="rounded-lg bg-white p-3 shadow-sm"
+                  >
+                    <StreamdownChart
+                      dataKey={dataType}
+                      data={dataArray}
+                      type={chartType}
+                      title={chartTitle}
+                      x-axis-field={nameField}
+                      y-axis-fields={valueField}
+                    />
+                  </div>
+                );
+              }
+            } else {
+              // For line/bar charts, look for time/category fields for x-axis
+              const xField =
+                fields.find(
+                  (f) =>
+                    f.toLowerCase().includes("date") ||
+                    f.toLowerCase().includes("time") ||
+                    f.toLowerCase().includes("period") ||
+                    f.toLowerCase().includes("month") ||
+                    f.toLowerCase().includes("year") ||
+                    f.toLowerCase().includes("category") ||
+                    f.toLowerCase().includes("name"),
+                ) ?? fields[0];
+
+              const yFields = fields.filter(
+                (f) => f !== xField && typeof sampleData[f] === "number",
+              );
+
+              if (xField && yFields.length > 0) {
+                return (
+                  <div
+                    key={`${dataType}-${index}`}
+                    className="rounded-lg bg-white p-3 shadow-sm"
+                  >
+                    <StreamdownChart
+                      dataKey={dataType}
+                      data={dataArray}
+                      type={chartType}
+                      title={chartTitle}
+                      x-axis-field={xField}
+                      y-axis-fields={yFields.join(",")}
+                      x-axis-title={xField
+                        .replace(/_/g, " ")
+                        .replace(/\b\w/g, (l) => l.toUpperCase())}
+                      y-axis-title="Value"
+                    />
+                  </div>
+                );
+              }
+            }
+          }
+        }
+
+        // If it doesn't match any specific pattern, show as a table
+        return (
+          <div
+            key={`${dataType}-${index}`}
+            className="rounded-lg bg-white p-3 shadow-sm"
+          >
+            <StreamdownTable
+              dataKey={dataType}
+              data={dataArray}
+              title={
+                chartTitle ||
+                dataType
+                  .replace(/_/g, " ")
+                  .replace(/\b\w/g, (l) => l.toUpperCase())
+              }
+            />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// Desktop-only Analysis Pane
 function AnalysisPane() {
   const { latestResponse, isLoading } = useChat();
 
@@ -552,31 +712,45 @@ function ChatView() {
             </div>
           </div>
         ) : (
-          messages.map((message) => (
-            <div
-              key={message.id}
-              className={`flex items-start gap-3 ${
-                message.role === "user" ? "flex-row-reverse" : ""
-              }`}
-            >
+          messages.map((message, msgIndex) => {
+            // Check if this is the last assistant message to show analysis
+            const isLastAssistantMessage =
+              message.role === "assistant" &&
+              msgIndex === messages.length - 1 &&
+              latestResponse;
+
+            return (
               <div
-                className={`flex h-8 w-8 items-center justify-center rounded-full font-semibold text-white ${
-                  message.role === "user" ? "bg-blue-500" : "bg-gray-700"
+                key={message.id}
+                className={`flex items-start gap-3 ${
+                  message.role === "user" ? "flex-row-reverse" : ""
                 }`}
               >
-                {message.role === "user" ? "U" : "AI"}
+                <div
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full font-semibold text-white ${
+                    message.role === "user" ? "bg-blue-500" : "bg-gray-700"
+                  }`}
+                >
+                  {message.role === "user" ? "U" : "AI"}
+                </div>
+                <div
+                  className={`w-full max-w-xs rounded-lg px-4 py-3 shadow-sm lg:max-w-3xl ${
+                    message.role === "user"
+                      ? "bg-blue-500 text-white"
+                      : "bg-white text-gray-900"
+                  }`}
+                >
+                  <Streamdown>{message.content}</Streamdown>
+                  {/* Show analysis content inside AI bubble on mobile/tablet only */}
+                  {isLastAssistantMessage && (
+                    <div className="lg:hidden">
+                      <AnalysisContent response={latestResponse} />
+                    </div>
+                  )}
+                </div>
               </div>
-              <div
-                className={`w-full max-w-xs rounded-lg px-4 py-3 shadow-sm lg:max-w-3xl ${
-                  message.role === "user"
-                    ? "bg-blue-500 text-white"
-                    : "bg-white text-gray-900"
-                }`}
-              >
-                <Streamdown>{message.content}</Streamdown>
-              </div>
-            </div>
-          ))
+            );
+          })
         )}
         {(isLoading || chatMutation.isPending) &&
           latestResponse?.generatedInsights?.trim() !== "" && (
@@ -707,7 +881,20 @@ function ChatProvider({ children }: { children: ReactNode }) {
 export default function ChatPage() {
   const [isResizing, setIsResizing] = useState(false);
   const [paneWidth, setPaneWidth] = useState(50);
+  const [isDesktop, setIsDesktop] = useState(false);
   const mainContentRef = useRef<HTMLDivElement>(null);
+
+  // Detect screen size
+  useEffect(() => {
+    const checkDesktop = () => {
+      setIsDesktop(window.innerWidth >= 1024);
+    };
+
+    checkDesktop();
+    window.addEventListener("resize", checkDesktop);
+
+    return () => window.removeEventListener("resize", checkDesktop);
+  }, []);
 
   const handleMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -744,7 +931,7 @@ export default function ChatPage() {
     <DataProvider>
       <ChatProvider>
         <div className="flex h-screen flex-col bg-gray-50">
-          <header className="flex h-16 shrink-0 items-center gap-2 px-4">
+          <header className="flex h-16 shrink-0 items-center gap-2 border-b px-4">
             <SidebarTrigger className="-ml-1" />
             <Separator
               orientation="vertical"
@@ -753,22 +940,24 @@ export default function ChatPage() {
             <h1 className="text-xl font-bold text-gray-900">Crispy Chat</h1>
           </header>
           <div className="flex flex-1 overflow-hidden" ref={mainContentRef}>
-            {/* Left Pane */}
+            {/* Left Pane - Chat (Full width on mobile, split on desktop) */}
             <div
-              className="flex flex-col border-r"
-              style={{ flexBasis: `${paneWidth}%` }}
+              className="flex w-full flex-col lg:border-r"
+              style={{
+                flexBasis: isDesktop ? `${paneWidth}%` : "100%",
+              }}
             >
               <ChatView />
             </div>
 
-            {/* Resizer */}
+            {/* Resizer - Hidden on mobile/tablet */}
             <div
-              className="w-2 cursor-col-resize bg-gray-200 hover:bg-gray-300"
+              className="hidden w-2 cursor-col-resize bg-gray-200 hover:bg-gray-300 lg:block"
               onMouseDown={handleMouseDown}
             />
 
-            {/* Right Pane */}
-            <div className="flex-1 overflow-y-auto p-4">
+            {/* Right Pane - Hidden on mobile/tablet */}
+            <div className="hidden flex-1 overflow-y-auto p-4 lg:block">
               <AnalysisPane />
             </div>
           </div>

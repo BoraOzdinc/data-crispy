@@ -39,18 +39,20 @@ const Plans = async () => {
   });
 
   return (
-    <div className="flex min-h-screen w-full flex-col items-center justify-center gap-8 px-60">
+    <div className="flex min-h-screen w-full flex-col items-center justify-center gap-8 px-4 py-8 sm:px-6 md:px-12 lg:px-24 xl:px-60">
       {/* Logo and Header Section */}
-      <div className="flex flex-col items-center gap-6 text-center">
-        <div className="flex items-center gap-4">
-          <DataCrispy className="h-16 w-16" />
-          <h1 className="text-4xl font-bold text-gray-900">Data Crispy</h1>
+      <div className="flex flex-col items-center gap-4 text-center sm:gap-6">
+        <div className="flex items-center gap-2 sm:gap-4">
+          <DataCrispy className="h-10 w-10 sm:h-12 sm:w-12 md:h-16 md:w-16" />
+          <h1 className="text-2xl font-bold text-gray-900 sm:text-3xl md:text-4xl">
+            Data Crispy
+          </h1>
         </div>
-        <div className="max-w-2xl">
-          <h2 className="mb-2 text-2xl font-semibold text-gray-800">
+        <div className="max-w-2xl px-4">
+          <h2 className="mb-2 text-xl font-semibold text-gray-800 sm:text-2xl">
             Let&apos;s start by selecting a plan that works for you
           </h2>
-          <p className="text-lg text-gray-600">
+          <p className="text-base text-gray-600 sm:text-lg">
             Choose the perfect plan to unlock powerful data analytics and
             insights for your business
           </p>
@@ -58,10 +60,13 @@ const Plans = async () => {
       </div>
 
       {/* Plans Section */}
-      <div className="flex w-full max-w-6xl flex-row items-stretch justify-center gap-5">
+      <div className="flex w-full max-w-6xl flex-col items-stretch justify-center gap-4 sm:gap-5 lg:flex-row">
         {products.result.items.map((product) => {
           return (
-            <Card key={product.id} className="flex w-80 flex-1 flex-col">
+            <Card
+              key={product.id}
+              className="flex w-full flex-col lg:w-80 lg:flex-1"
+            >
               <CardHeader>
                 <CardTitle>{product.name}</CardTitle>
                 <CardDescription>
@@ -79,7 +84,7 @@ const Plans = async () => {
                 {session.user.tier === product.metadata.tier ? (
                   <p>You already have this tier</p>
                 ) : (
-                  <Button>
+                  <Button className="w-full">
                     <Link
                       href={`/checkout?products=${product.id}&customerEmail=${session.user.email}&customerExternalId=${session.user.id}`}
                     >

@@ -192,11 +192,13 @@ export function StreamdownChart({
               content={<ChartTooltipContent indicator="dot" />}
             />
             <Legend />
-            {fields.map((field) => (
+            {fields.map((field, index) => (
               <Bar
                 key={field}
                 dataKey={field}
-                fill={`var(--color-${field})`}
+                fill={
+                  chartConfig[field]?.color ?? COLORS[index % COLORS.length]
+                }
                 radius={4}
               />
             ))}
@@ -236,12 +238,14 @@ export function StreamdownChart({
               content={<ChartTooltipContent indicator="dot" />}
             />
             <Legend />
-            {fields.map((field) => (
+            {fields.map((field, index) => (
               <Line
                 key={field}
                 type="monotone"
                 dataKey={field}
-                stroke={`var(--color-${field})`}
+                stroke={
+                  chartConfig[field]?.color ?? COLORS[index % COLORS.length]
+                }
                 strokeWidth={2}
                 dot={false}
               />
