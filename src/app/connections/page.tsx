@@ -320,24 +320,15 @@ export default function Connections() {
   );
 
   return (
-    <main className="flex min-h-screen w-full flex-col p-8">
-      <div className="mx-auto w-full max-w-7xl">
-        <header className="flex shrink-0 items-center gap-2">
-          <SidebarTrigger className="-ml-1" />
-          <Separator
-            orientation="vertical"
-            className="mr-2 data-[orientation=vertical]:h-4"
-          />
-        </header>
-        {/* Header */}
-        <div className="mb-8 flex flex-col items-center justify-between gap-2 md:flex-row">
-          <div>
-            <h1 className="mb-2 text-3xl font-bold">Manage Connectors</h1>
-            <p className="text-muted-foreground">
-              Add or manage your data sources.
-            </p>
-          </div>
-
+    <div className="flex h-screen flex-col bg-gray-50">
+      <header className="flex h-16 shrink-0 items-center gap-2 border-b bg-white px-4">
+        <SidebarTrigger className="-ml-1" />
+        <Separator
+          orientation="vertical"
+          className="mr-2 data-[orientation=vertical]:h-4"
+        />
+        <h1 className="text-xl font-bold text-gray-900">Manage Connectors</h1>
+        <div className="ml-auto">
           <Button
             variant="outline"
             size="default"
@@ -351,6 +342,9 @@ export default function Connections() {
             Refresh Status
           </Button>
         </div>
+      </header>
+      <main className="flex-1 overflow-y-auto p-8">
+        <div className="mx-auto w-full">
 
         {/* Search Bar */}
         <div className="relative mb-8">
@@ -444,7 +438,8 @@ export default function Connections() {
             </p>
           </div>
         )}
-      </div>
-    </main>
+        </div>
+      </main>
+    </div>
   );
 }

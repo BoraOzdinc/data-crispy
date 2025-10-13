@@ -29,24 +29,18 @@ export default async function ProfilePage() {
   const userData = user[0];
 
   return (
-    <div className="flex min-h-screen flex-col">
-      <header className="flex h-16 shrink-0 items-center gap-2 px-4">
+    <div className="flex h-screen flex-col bg-gray-50">
+      <header className="flex h-16 shrink-0 items-center gap-2 border-b bg-white px-4">
         <SidebarTrigger className="-ml-1" />
         <Separator
           orientation="vertical"
           className="mr-2 data-[orientation=vertical]:h-4"
         />
+        <h1 className="text-xl font-bold text-gray-900">Your Profile</h1>
       </header>
 
-      <main className="flex-1 p-6">
+      <main className="flex-1 overflow-y-auto p-6">
         <div className="mx-auto max-w-4xl space-y-8">
-          {/* Header Section */}
-          <div className="space-y-2">
-            <h2 className="text-3xl font-bold tracking-tight">Your Profile</h2>
-            <p className="text-muted-foreground">
-              Manage your account settings and subscription
-            </p>
-          </div>
 
           {/* Profile Information Card */}
           <div className="bg-card rounded-lg border p-6 shadow-sm">
