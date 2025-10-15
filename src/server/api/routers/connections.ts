@@ -118,6 +118,21 @@ export const connectionsRouter = createTRPCRouter({
         .input(z.object({ serviceName: z.string() }))
         .mutation(async ({ ctx, input }) => {
             const userId = ctx.session.user.id;
+
+            // Check if user is beta tier and enforce connection limits
+            const userTier = ctx.session.user.tier;
+            if (userTier === 'beta') {
+                const userConnections = await ctx.db.query.connections.findMany({
+                    where: eq(connections.userId, userId),
+                });
+
+                const connectionLimit = 1; // Beta users can have only 1 connection
+
+                if (userConnections.length >= connectionLimit) {
+                    throw new Error(`Connection limit reached. Beta users are limited to ${connectionLimit} connection.`);
+                }
+            }
+
             const schemaName = `${input.serviceName}_${userId.replace(/-/g, '_')}_${Date.now()}`;
 
             const groupId = process.env.FIVETRAN_GROUP_ID!;

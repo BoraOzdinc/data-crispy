@@ -33,6 +33,7 @@ export const users = createTable("user", (d) => ({
 
 export const usersRelations = relations(users, ({ many }) => ({
   accounts: many(accounts),
+  usage: many(userUsage),
 }));
 
 export const accounts = createTable(
@@ -254,4 +255,37 @@ export const connectorTypeSupportedFeaturesRelations = relations(connectorTypeSu
     fields: [connectorTypeSupportedFeatures.connectorTypeId],
     references: [connectorTypes.id]
   }),
+}));
+
+export const userUsage = createTable("user_usage", (d) => ({
+  id: d
+    .varchar({ length: 255 })
+    .notNull()
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID()),
+  userId: d
+    .varchar({ length: 255 })
+    .notNull()
+    .references(() => users.id),
+  date: d
+    .date()
+    .notNull(),
+  chatMessages: d
+    .integer()
+    .notNull()
+    .default(0),
+  createdAt: d
+    .timestamp({ mode: "date", withTimezone: true })
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull(),
+  updatedAt: d
+    .timestamp({ mode: "date", withTimezone: true })
+    .default(sql`CURRENT_TIMESTAMP`)
+    .notNull(),
+}));
+
+export type UserUsage = InferSelectModel<typeof userUsage>;
+
+export const userUsageRelations = relations(userUsage, ({ one }) => ({
+  user: one(users, { fields: [userUsage.userId], references: [users.id] }),
 }));

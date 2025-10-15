@@ -2,13 +2,13 @@
 import { google } from "@ai-sdk/google";
 import { BigQuery } from '@google-cloud/bigquery';
 import { generateText, stepCountIs, tool, type ModelMessage } from "ai";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import z from "zod";
 import { env } from "~/env";
 import { auth } from "~/server/auth";
 import { db } from "~/server/db";
-import { chats, connections, messages } from "~/server/db/schema";
+import { chats, connections, messages, userUsage } from "~/server/db/schema";
 
 // BigQuery credentials interface
 interface GoogleCredentials {
@@ -59,6 +59,53 @@ export async function POST(request: Request) {
 
     const userId = session.user.id;
     console.log("[Chat API] Authenticated user", { userId });
+
+    // Check if user is beta tier and enforce daily chat limits
+    const userTier = session.user.tier;
+    if (userTier === 'beta') {
+        const today: string = new Date().toISOString().split('T')[0]!; // YYYY-MM-DD format
+
+        // Get today's usage
+        const todayUsage = await db
+            .select({ chatMessages: userUsage.chatMessages, id: userUsage.id })
+            .from(userUsage)
+            .where(and(
+                eq(userUsage.userId, userId),
+                eq(userUsage.date, today)
+            ))
+            .limit(1);
+
+        const currentUsage = todayUsage[0]?.chatMessages ?? 0;
+        const dailyLimit = 10; // Beta users get 10 chat messages per day
+
+        if (currentUsage >= dailyLimit) {
+            console.error("[Chat API] Daily chat limit reached for beta user", { userId, currentUsage, dailyLimit });
+            return NextResponse.json(
+                { error: `Daily chat limit reached (${dailyLimit} messages). Please try again tomorrow.` },
+                { status: 429 }
+            );
+        }
+
+        // Increment usage
+        if (todayUsage[0]) {
+            // Update existing record
+            await db
+                .update(userUsage)
+                .set({ chatMessages: currentUsage + 1, updatedAt: new Date() })
+                .where(eq(userUsage.id, todayUsage[0].id));
+        } else {
+            // Insert new record
+            await db
+                .insert(userUsage)
+                .values({
+                    userId,
+                    date: today,
+                    chatMessages: 1,
+                });
+        }
+
+        console.log("[Chat API] Beta user usage updated", { userId, currentUsage: currentUsage + 1, dailyLimit });
+    }
 
     const body = await request.json() as { message?: string; chatId?: string };
     const message = body.message;
@@ -427,24 +474,57 @@ Handle Missing Data: If you can't find relevant data, inform the user that the n
         }
 
         // Try to parse as JSON first
-        aiResponse = JSON.parse(cleanedCompletion) as {
+        const parsedResponse = JSON.parse(cleanedCompletion) as {
             msgText: string;
             data: Array<{
                 dataType: string;
                 chartTitle: string;
                 data: Record<string, unknown>[];
             }>;
-            generatedInsights?: string; // Made optional
-            chatTitle?: string; // Optional title for new chats
+            generatedInsights?: string;
+            chatTitle?: string;
         };
 
-        // Validate the structure - msgText and data are required, generatedInsights is optional
-        if (!aiResponse.msgText || !aiResponse.data) {
+        // Validate the structure - msgText and data are required
+        if (!parsedResponse.msgText || !parsedResponse.data) {
             throw new Error("Invalid response structure - missing required fields msgText or data");
         }
 
-        // Ensure generatedInsights exists (default to empty string)
-        aiResponse.generatedInsights ??= "";
+        // Check if msgText itself contains JSON (which would be wrong)
+        if (parsedResponse.msgText.trim().startsWith('{')) {
+            console.warn("[Chat API] Warning: msgText appears to contain JSON, attempting to re-parse");
+            // Try to parse msgText as JSON and extract the real msgText
+            try {
+                const innerParsed = JSON.parse(parsedResponse.msgText) as typeof parsedResponse;
+                if (innerParsed.msgText && typeof innerParsed.msgText === 'string' && !innerParsed.msgText.trim().startsWith('{')) {
+                    // Use the inner parsed version
+                    aiResponse = {
+                        msgText: innerParsed.msgText,
+                        data: innerParsed.data ?? parsedResponse.data,
+                        generatedInsights: innerParsed.generatedInsights ?? parsedResponse.generatedInsights ?? "",
+                        chatTitle: innerParsed.chatTitle ?? parsedResponse.chatTitle
+                    };
+                } else {
+                    throw new Error("Inner msgText is also invalid");
+                }
+            } catch (innerError) {
+                console.error("[Chat API] Failed to parse inner JSON in msgText, using outer structure:", innerError);
+                aiResponse = {
+                    msgText: parsedResponse.msgText,
+                    data: parsedResponse.data,
+                    generatedInsights: parsedResponse.generatedInsights ?? "",
+                    chatTitle: parsedResponse.chatTitle
+                };
+            }
+        } else {
+            // msgText looks valid, use the parsed response as-is
+            aiResponse = {
+                msgText: parsedResponse.msgText,
+                data: parsedResponse.data,
+                generatedInsights: parsedResponse.generatedInsights ?? "",
+                chatTitle: parsedResponse.chatTitle
+            };
+        }
 
         // Transform the AI response data to match the expected allData format
         for (const dataItem of aiResponse.data) {

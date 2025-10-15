@@ -305,16 +305,20 @@ export function StreamdownChart({
   }
 
   return (
-    <div className="my-4 rounded-lg border bg-white p-4">
+    <div className="my-4 overflow-hidden rounded-lg border bg-white">
       {title && (
-        <h4 className="mb-4 text-center font-medium text-gray-900">{title}</h4>
+        <h4 className="border-b bg-gray-50 p-4 font-medium text-gray-900">
+          {title}
+        </h4>
       )}
-      <ChartContainer
-        config={chartConfig}
-        className="aspect-auto h-[320px] w-full"
-      >
-        {chartElement}
-      </ChartContainer>
+      <div className="p-4">
+        <ChartContainer
+          config={chartConfig}
+          className="aspect-auto h-[320px] w-full"
+        >
+          {chartElement}
+        </ChartContainer>
+      </div>
     </div>
   );
 }

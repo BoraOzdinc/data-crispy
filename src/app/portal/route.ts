@@ -14,6 +14,11 @@ export const GET = CustomerPortal({
             throw new Error("Unauthorized");
         }
 
+        // Check if user is beta tier - they cannot access customer portal
+        if (session.user.tier === 'beta') {
+            throw new Error("Beta users cannot access the customer portal");
+        }
+
         const user = await db
             .select({ polarCustomerId: users.polarCustomerId })
             .from(users)

@@ -19,7 +19,7 @@ const Plans = async () => {
   if (!session?.user?.id) {
     redirect("/auth/login");
   }
-  if (session?.user?.tier) {
+  if (session?.user?.tier && session.user.tier !== "beta") {
     redirect("/profile");
   }
   const products = await polar.products.list({ isArchived: false });

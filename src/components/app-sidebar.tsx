@@ -190,15 +190,17 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                   Profile
                 </Link>
               </DropdownMenuItem>
-              <DropdownMenuItem asChild>
-                <a
-                  href={`/portal?customer_id=${session?.user?.id}&theme=light`}
-                  className="flex cursor-pointer items-center"
-                >
-                  <FileText className="mr-2 size-4" />
-                  Customer Portal
-                </a>
-              </DropdownMenuItem>
+              {session?.user?.tier !== "beta" && (
+                <DropdownMenuItem asChild>
+                  <a
+                    href={`/portal?customer_id=${session?.user?.id}&theme=light`}
+                    className="flex cursor-pointer items-center"
+                  >
+                    <FileText className="mr-2 size-4" />
+                    Customer Portal
+                  </a>
+                </DropdownMenuItem>
+              )}
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 onClick={handleSignOut}

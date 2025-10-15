@@ -1,13 +1,14 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { redirect } from "next/navigation";
 
 import { Avatar, AvatarFallback, AvatarImage } from "~/components/ui/avatar";
 import { Button } from "~/components/ui/button";
 import { Separator } from "~/components/ui/separator";
 import { SidebarTrigger } from "~/components/ui/sidebar";
+import { UsageLimits } from "~/components/usage-limits";
 import { auth } from "~/server/auth";
 import { db } from "~/server/db";
-import { users } from "~/server/db/schema";
+import { connections, users, userUsage } from "~/server/db/schema";
 
 export default async function ProfilePage() {
   const session = await auth();
@@ -27,6 +28,39 @@ export default async function ProfilePage() {
   }
 
   const userData = user[0];
+
+  // Fetch usage data for beta users
+  let usageData = null;
+  try {
+    const today = new Date().toISOString().split("T")[0]!; // YYYY-MM-DD format
+
+    // Get today's chat usage
+    const todayUsage = await db
+      .select({ chatMessages: userUsage.chatMessages })
+      .from(userUsage)
+      .where(and(eq(userUsage.userId, userData.id), eq(userUsage.date, today)))
+      .limit(1);
+
+    const chatMessagesToday = todayUsage[0]?.chatMessages ?? 0;
+
+    // Get total connections
+    const userConnections = await db.query.connections.findMany({
+      where: eq(connections.userId, userData.id),
+    });
+
+    usageData = {
+      chatMessagesToday,
+      totalConnections: userConnections.length,
+      tier: userData.tier ?? "free",
+    };
+  } catch (error) {
+    console.error("Error fetching usage data:", error);
+    usageData = {
+      chatMessagesToday: 0,
+      totalConnections: 0,
+      tier: userData.tier ?? "free",
+    };
+  }
 
   return (
     <div className="flex h-screen flex-col bg-gray-50">
@@ -77,16 +111,39 @@ export default async function ProfilePage() {
                     {userData.tier}
                   </p>
                 </div>
-                <Button asChild size="lg" className="w-full sm:w-auto">
-                  <a
-                    href={`http://localhost:3000/portal?customer_id=${userData.polarCustomerId}&theme=light`}
-                  >
-                    Manage Subscription
-                  </a>
-                </Button>
+                {userData.tier !== "beta" && (
+                  <Button asChild size="lg" className="w-full sm:w-auto">
+                    <a
+                      href={`http://localhost:3000/portal?customer_id=${userData.polarCustomerId}&theme=light`}
+                    >
+                      Manage Subscription
+                    </a>
+                  </Button>
+                )}
               </div>
+
+              {/* Usage Limits for Beta Users */}
+              {userData.tier === "beta" && usageData && (
+                <div className="mt-6">
+                  <UsageLimits
+                    chatMessagesToday={usageData.chatMessagesToday}
+                    totalConnections={usageData.totalConnections}
+                  />
+                </div>
+              )}
             </div>
           </div>
+
+          {/* Usage Limits Card */}
+          {usageData && (
+            <div className="bg-card rounded-lg border p-6 shadow-sm">
+              <h3 className="mb-4 text-xl font-semibold">Usage Limits</h3>
+              <UsageLimits
+                chatMessagesToday={usageData.chatMessagesToday}
+                totalConnections={usageData.totalConnections}
+              />
+            </div>
+          )}
         </div>
       </main>
     </div>

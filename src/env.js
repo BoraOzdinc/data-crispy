@@ -14,6 +14,7 @@ export const env = createEnv({
     GOOGLE_CLIENT_ID: z.string(),
     GOOGLE_CLIENT_SECRET: z.string(),
     DATABASE_URL: z.string().url(),
+    PROD_DATABASE_URL: z.string().url().optional(),
     GOOGLE_CLOUD_PROJECT_ID: z.string(),
     GOOGLE_CREDENTIALS: z.string(),
     GOOGLE_GENERATIVE_AI_API_KEY: z.string(),
@@ -62,6 +63,7 @@ export const env = createEnv({
     POLAR_SUCCESS_URL: process.env.POLAR_SUCCESS_URL,
     POLAR_WEBHOOK_SECRET: process.env.POLAR_WEBHOOK_SECRET,
     POLAR_ENV: process.env.POLAR_ENV,
+    PROD_DATABASE_URL: process.env.PROD_DATABASE_URL,
   },
   /**
    * Run `build` or `dev` with `SKIP_ENV_VALIDATION` to skip env validation. This is especially

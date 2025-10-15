@@ -1,7 +1,7 @@
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { createTRPCRouter, protectedProcedure } from "~/server/api/trpc";
-import { chats, messages } from "~/server/db/schema";
+import { chats, connections, messages, userUsage } from "~/server/db/schema";
 
 export const chatHistoryRouter = createTRPCRouter({
     // Get a specific chat with its messages
@@ -121,4 +121,33 @@ export const chatHistoryRouter = createTRPCRouter({
 
             return updatedChat;
         }),
+
+    // Get user usage statistics
+    getUserUsage: protectedProcedure.query(async ({ ctx }) => {
+        const userId = ctx.session.user.id;
+        const today = new Date().toISOString().split('T')[0]!; // YYYY-MM-DD format
+
+        // Get today's chat usage
+        const todayUsage = await ctx.db
+            .select({ chatMessages: userUsage.chatMessages })
+            .from(userUsage)
+            .where(and(
+                eq(userUsage.userId, userId),
+                eq(userUsage.date, today)
+            ))
+            .limit(1);
+
+        const chatMessagesToday = todayUsage[0]?.chatMessages ?? 0;
+
+        // Get total connections
+        const userConnections = await ctx.db.query.connections.findMany({
+            where: eq(connections.userId, userId),
+        });
+
+        return {
+            chatMessagesToday,
+            totalConnections: userConnections.length,
+            tier: ctx.session.user.tier,
+        };
+    }),
 });

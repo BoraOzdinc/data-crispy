@@ -194,9 +194,10 @@ function AnalysisContent({ response }: { response: ChatResponse }) {
                     f.toLowerCase().includes("month") ||
                     f.toLowerCase().includes("year") ||
                     f.toLowerCase().includes("category") ||
+                    f.toLowerCase().includes("grouping") ||
+                    f.toLowerCase().includes("channel") ||
                     f.toLowerCase().includes("name"),
                 ) ?? fields[0];
-
               const yFields = fields.filter(
                 (f) => f !== xField && typeof sampleData[f] === "number",
               );
@@ -284,6 +285,7 @@ function AnalysisPane() {
         <div className="space-y-4">
           {latestResponse.data.map((dataItem, index) => {
             const { dataType, chartTitle, data: dataArray } = dataItem;
+            console.log(dataItem);
 
             if (!Array.isArray(dataArray) || dataArray.length === 0) {
               return null;
@@ -372,6 +374,8 @@ function AnalysisPane() {
                         f.toLowerCase().includes("month") ||
                         f.toLowerCase().includes("year") ||
                         f.toLowerCase().includes("category") ||
+                        f.toLowerCase().includes("grouping") ||
+                        f.toLowerCase().includes("channel") ||
                         f.toLowerCase().includes("name"),
                     ) ?? fields[0];
 
@@ -537,7 +541,7 @@ function ChatView() {
   // Update latest response when lastAssistantData changes
   useEffect(() => {
     if (lastAssistantData) {
-      // Transform old format to new format
+      // Transform old format to new format with proper chartTitle
       const transformedData = Object.entries(
         lastAssistantData.responseData as Record<
           string,
@@ -545,9 +549,7 @@ function ChatView() {
         >,
       ).map(([dataType, data]) => ({
         dataType,
-        chartTitle: dataType
-          .replace(/_/g, " ")
-          .replace(/\b\w/g, (l) => l.toUpperCase()),
+        chartTitle: "", // Will be set by the rendering logic
         data: Array.isArray(data) ? data : [],
       }));
 
@@ -586,21 +588,9 @@ function ChatView() {
       }
 
       // Set the data for the visualization components
-      Object.entries(result.data).forEach(([key, data]) => {
-        const typedData = Array.isArray(data) ? data : [];
-        setData(key, typedData);
+      result.data.forEach((dataItem) => {
+        setData(dataItem.dataType, dataItem.data);
       });
-
-      // Transform data to new format for latestResponse
-      const transformedData = Object.entries(result.data).map(
-        ([dataType, data]) => ({
-          dataType,
-          chartTitle: dataType
-            .replace(/_/g, " ")
-            .replace(/\b\w/g, (l) => l.toUpperCase()),
-          data: Array.isArray(data) ? data : [],
-        }),
-      );
 
       // Add AI response to messages for chat display
       const aiMessage: Message = {
@@ -614,7 +604,7 @@ function ChatView() {
       // Set the latest response for the right pane
       setLatestResponse({
         ...result,
-        data: transformedData,
+        data: result.data,
       });
     } catch (error) {
       console.error("Chat error:", error);
