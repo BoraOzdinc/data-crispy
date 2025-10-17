@@ -108,7 +108,7 @@ export async function POST(request: NextRequest) {
 
         // Get the base URL for the API call
         const baseUrl = process.env.NEXTAUTH_URL
-            ? `https://${process.env.NEXTAUTH_URL}`
+            ? `${process.env.NEXTAUTH_URL}`
             : request.nextUrl.origin;
         console.log(`[Webhook] Base URL: ${baseUrl}`);
 
