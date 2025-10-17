@@ -107,16 +107,43 @@ async function generateSchemaEmbeddings(
             return;
         }
 
-        // Process each table - create a separate source for each table type
+        // Get existing source tables for this source
+        const existingSourceTables = await db.query.sourceTables.findMany({
+            where: eq(sourceTables.sourceId, parentSource.id),
+        });
+        const existingTableNames = new Set(existingSourceTables.map(st => st.tableName));
+        console.log(`[Schema AI] Found ${existingSourceTables.length} existing tables for source ${sourceType}`);
+
+        // Filter to only process missing tables
+        const allTableNames = tables.map(t => (t as { table_name: string }).table_name);
+        const missingTables = allTableNames.filter(name => !existingTableNames.has(name));
+        
+        console.log(`[Schema AI] Total tables in schema: ${allTableNames.length}`);
+        console.log(`[Schema AI] Existing tables in DB: ${existingTableNames.size}`);
+        console.log(`[Schema AI] Missing tables to process: ${missingTables.length}`);
+
+        if (missingTables.length === 0) {
+            console.log(`[Schema AI] All tables already exist in DB for source ${sourceType}, skipping embedding generation`);
+            if (jobId) {
+                await db.update(schemaSummaryJobs)
+                    .set({
+                        status: "success",
+                        finishedAt: new Date(),
+                        message: "All tables already exist in database"
+                    })
+                    .where(eq(schemaSummaryJobs.id, jobId));
+            }
+            return;
+        }
+
         // Limit to maxTables to avoid timeout issues
-        const tablesToProcess = tables.slice(0, maxTables);
-        if (tables.length > maxTables) {
-            console.log(`[Schema AI] WARNING: Found ${tables.length} tables, but will only process first ${maxTables} due to timeout constraints`);
+        const tablesToProcess = missingTables.slice(0, maxTables);
+        if (missingTables.length > maxTables) {
+            console.log(`[Schema AI] WARNING: Found ${missingTables.length} missing tables, but will only process first ${maxTables} due to timeout constraints`);
         }
 
         let processedCount = 0;
-        for (const tableRow of tablesToProcess) {
-            const tableName = (tableRow as { table_name: string }).table_name;
+        for (const tableName of tablesToProcess) {
             console.log(`[Schema AI] Processing table ${tableName} (${processedCount + 1}/${tablesToProcess.length})`);
 
             try {
@@ -253,9 +280,13 @@ Columns: ${schemaInfo.columns.map(c => `${c.name} (${c.type})`).join(", ")}
             .where(eq(sources.id, parentSource.id));
 
         // Mark job as complete
-        const successMessage = tables.length > maxTables
-            ? `Processed ${processedCount}/${tablesToProcess.length} tables (${tables.length} total, limited by maxTables)`
-            : `Successfully processed ${processedCount}/${tables.length} tables`;
+        const totalTablesInSchema = allTableNames.length;
+        const existingCount = existingTableNames.size;
+        const missingCount = missingTables.length;
+        
+        const successMessage = missingTables.length > maxTables
+            ? `Processed ${processedCount}/${tablesToProcess.length} missing tables (${missingCount} missing total, ${existingCount} already existed, limited by maxTables)`
+            : `Successfully processed ${processedCount}/${missingCount} missing tables (${existingCount} already existed, ${totalTablesInSchema} total)`;
 
         if (jobId) {
             await db.update(schemaSummaryJobs)
