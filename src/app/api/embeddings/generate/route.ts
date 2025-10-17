@@ -117,7 +117,7 @@ async function generateSchemaEmbeddings(
         // Filter to only process missing tables
         const allTableNames = tables.map(t => (t as { table_name: string }).table_name);
         const missingTables = allTableNames.filter(name => !existingTableNames.has(name));
-        
+
         console.log(`[Schema AI] Total tables in schema: ${allTableNames.length}`);
         console.log(`[Schema AI] Existing tables in DB: ${existingTableNames.size}`);
         console.log(`[Schema AI] Missing tables to process: ${missingTables.length}`);
@@ -283,7 +283,7 @@ Columns: ${schemaInfo.columns.map(c => `${c.name} (${c.type})`).join(", ")}
         const totalTablesInSchema = allTableNames.length;
         const existingCount = existingTableNames.size;
         const missingCount = missingTables.length;
-        
+
         const successMessage = missingTables.length > maxTables
             ? `Processed ${processedCount}/${tablesToProcess.length} missing tables (${missingCount} missing total, ${existingCount} already existed, limited by maxTables)`
             : `Successfully processed ${processedCount}/${missingCount} missing tables (${existingCount} already existed, ${totalTablesInSchema} total)`;
