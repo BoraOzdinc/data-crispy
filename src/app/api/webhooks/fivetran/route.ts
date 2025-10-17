@@ -112,8 +112,9 @@ export async function POST(request: NextRequest) {
             : request.nextUrl.origin;
         console.log(`[Webhook] Base URL: ${baseUrl}`);
 
-        // Fire-and-forget: call the embeddings endpoint without awaiting
-        fetch(`${baseUrl}/api/embeddings/generate`, {
+        // Use waitUntil to ensure the fetch completes even after response is sent
+        // This is the proper Vercel pattern for background tasks
+        const embeddingPromise = fetch(`${baseUrl}/api/embeddings/generate`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -124,10 +125,23 @@ export async function POST(request: NextRequest) {
                 serviceName: connection.fivetranConnectionId,
                 maxTables: 50,
             }),
-        }).catch((error) => {
-            // Log the error but don't fail the webhook
-            console.error(`[Webhook] Failed to trigger embedding generation (non-critical):`, error);
-        });
+        })
+            .then(async (res) => {
+                if (!res.ok) {
+                    const errorText = await res.text();
+                    console.error(`[Webhook] Embedding generation failed with status ${res.status}:`, errorText);
+                } else {
+                    console.log(`[Webhook] Embedding generation request accepted`);
+                }
+            })
+            .catch((error) => {
+                console.error(`[Webhook] Failed to trigger embedding generation:`, error);
+            });
+
+        // Tell Vercel to wait for this promise to complete before terminating the function
+        if ('waitUntil' in request) {
+            (request as unknown as { waitUntil: (promise: Promise<unknown>) => void }).waitUntil(embeddingPromise);
+        }
 
         console.log(`[Webhook] Embedding generation triggered, returning response to Fivetran`);
 
