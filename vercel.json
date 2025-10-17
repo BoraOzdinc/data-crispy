@@ -1,7 +1,10 @@
 {
   "functions": {
     "src/app/api/webhooks/fivetran/route.ts": {
-      "maxDuration": 15
+      "maxDuration": 10
+    },
+    "src/app/api/embeddings/generate/route.ts": {
+      "maxDuration": 500
     }
   },
   "headers": [
