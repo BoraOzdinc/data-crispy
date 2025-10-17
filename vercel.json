@@ -4,7 +4,7 @@
       "maxDuration": 10
     },
     "src/app/api/embeddings/generate/route.ts": {
-      "maxDuration": 500
+      "maxDuration": 300
     }
   },
   "headers": [
