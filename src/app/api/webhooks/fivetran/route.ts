@@ -107,7 +107,10 @@ export async function POST(request: NextRequest) {
         console.log(`[Webhook] Triggering async schema embedding generation for ${connection.schemaName} (${connectorType})`);
 
         // Get the base URL for the API call
-        const baseUrl = request.nextUrl.origin;
+        const baseUrl = process.env.VERCEL_URL
+            ? `https://${process.env.VERCEL_URL}`
+            : request.nextUrl.origin;
+        console.log(`[Webhook] Base URL: ${baseUrl}`);
 
         // Fire-and-forget: call the embeddings endpoint without awaiting
         fetch(`${baseUrl}/api/embeddings/generate`, {
