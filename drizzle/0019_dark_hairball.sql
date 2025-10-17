@@ -1,0 +1,1 @@
+ALTER TABLE "data-crispy_source" RENAME COLUMN "fivetranSourceId" TO "fivetranServiceName";

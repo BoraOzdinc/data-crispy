@@ -1,0 +1,1 @@
+ALTER TABLE "data-crispy_source_table" ALTER COLUMN "embedding" SET DATA TYPE vector(768);

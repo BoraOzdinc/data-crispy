@@ -47,6 +47,13 @@ const COLORS = [
   "#14b8a6",
 ];
 
+// Helper function to trim long strings for chart labels
+function trimLabel(value: string, maxLength = 15): string {
+  if (!value || typeof value !== "string") return value;
+  if (value.length <= maxLength) return value;
+  return value.substring(0, maxLength) + "...";
+}
+
 function getDataFromContext(
   dataFromContext: Record<string, Record<string, unknown>[]>,
   dataKey: string,
@@ -108,15 +115,17 @@ export function StreamdownChart({
           xValue !== null &&
           "value" in xValue
         ) {
-          entry.name = String(xValue.value);
+          entry.name = trimLabel(String(xValue.value));
         } else if (typeof xValue === "string" || typeof xValue === "number") {
-          entry.name = String(xValue);
+          entry.name = trimLabel(String(xValue));
         } else {
-          entry.name = JSON.stringify(xValue);
+          const jsonValue = JSON.stringify(xValue);
+          entry.name = trimLabel(jsonValue);
         }
       } else {
         const firstKey = Object.keys(row)[0];
-        entry.name = firstKey ? String(row[firstKey]) : "Unknown";
+        const firstValue = firstKey ? String(row[firstKey]) : "Unknown";
+        entry.name = trimLabel(firstValue);
       }
 
       yFields.forEach((field) => {
@@ -258,7 +267,7 @@ export function StreamdownChart({
         if (!firstField) return null;
 
         const pieData = chartData.map((row) => ({
-          name: row.name,
+          name: row.name, // Trimmed name for display
           value: Number(row[firstField]) || 0,
         }));
 

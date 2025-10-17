@@ -289,3 +289,44 @@ export type UserUsage = InferSelectModel<typeof userUsage>;
 export const userUsageRelations = relations(userUsage, ({ one }) => ({
   user: one(users, { fields: [userUsage.userId], references: [users.id] }),
 }));
+
+// Table to store each source connected via Fivetran
+export const sources = createTable("source", (d) => ({
+  id: d.varchar({ length: 255 }).notNull().primaryKey().$defaultFn(() => crypto.randomUUID()),
+  fivetranServiceName: d.varchar({ length: 255 }).notNull(),
+  lastSyncedAt: d.timestamp({ mode: "date", withTimezone: true }),
+  lastSummarizedAt: d.timestamp({ mode: "date", withTimezone: true }),
+  createdAt: d.timestamp({ mode: "date", withTimezone: true }).default(sql`CURRENT_TIMESTAMP`).notNull(),
+  updatedAt: d.timestamp({ mode: "date", withTimezone: true }).default(sql`CURRENT_TIMESTAMP`).notNull(),
+}));
+
+// Table to store each table from a source schema, along with AI-generated summary and embedding
+export const sourceTables = createTable("source_table", (d) => ({
+  id: d.varchar({ length: 255 }).notNull().primaryKey().$defaultFn(() => crypto.randomUUID()),
+  sourceId: d.varchar({ length: 255 }).notNull().references(() => sources.id),
+  tableName: d.varchar({ length: 255 }).notNull(),
+  rawSchema: d.jsonb(), // raw column data from BigQuery
+  summary: d.text(), // AI-generated description
+  embedding: d.vector({ dimensions: 768 }), // Google text-embedding-004 produces 768 dimensions
+  tokenCount: d.integer(), // optional: track GPT token usage
+  updatedAt: d.timestamp({ mode: "date", withTimezone: true }).default(sql`CURRENT_TIMESTAMP`).notNull(),
+}));
+
+export const sourceTablesRelations = relations(sourceTables, ({ one }) => ({
+  source: one(sources, { fields: [sourceTables.sourceId], references: [sources.id] }),
+}));
+
+
+// Optional: track schema summarization jobs for monitoring
+export const schemaSummaryJobs = createTable("schema_summary_job", (d) => ({
+  id: d.varchar({ length: 255 }).notNull().primaryKey().$defaultFn(() => crypto.randomUUID()),
+  sourceId: d.varchar({ length: 255 }).notNull().references(() => sources.id),
+  startedAt: d.timestamp({ mode: "date", withTimezone: true }).default(sql`CURRENT_TIMESTAMP`).notNull(),
+  finishedAt: d.timestamp({ mode: "date", withTimezone: true }),
+  status: d.varchar({ length: 50 }).notNull().default("pending"), // pending | running | success | failed
+  message: d.text(),
+}));
+
+export const schemaSummaryJobsRelations = relations(schemaSummaryJobs, ({ one }) => ({
+  source: one(sources, { fields: [schemaSummaryJobs.sourceId], references: [sources.id] }),
+}));

@@ -144,7 +144,7 @@ export function StreamdownTable({
                 <TableRow key={rowIndex}>
                   {row.map((cell, cellIndex) => (
                     <TableCell key={cellIndex}>
-                      {cell.length > 15 ? `${cell.substring(0, 15)}...` : cell}
+                      {cell}
                     </TableCell>
                   ))}
                 </TableRow>

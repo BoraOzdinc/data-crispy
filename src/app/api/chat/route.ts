@@ -1,14 +1,14 @@
 /* eslint-disable @typescript-eslint/no-unsafe-argument */
 import { google } from "@ai-sdk/google";
 import { BigQuery } from '@google-cloud/bigquery';
-import { generateText, stepCountIs, tool, type ModelMessage } from "ai";
-import { and, eq } from "drizzle-orm";
+import { embed, generateText, stepCountIs, tool, type ModelMessage } from "ai";
+import { and, cosineDistance, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import z from "zod";
 import { env } from "~/env";
 import { auth } from "~/server/auth";
 import { db } from "~/server/db";
-import { chats, connections, messages, userUsage } from "~/server/db/schema";
+import { chats, connections, messages, sources, sourceTables, userUsage } from "~/server/db/schema";
 
 // BigQuery credentials interface
 interface GoogleCredentials {
@@ -79,11 +79,74 @@ export async function POST(request: Request) {
         const dailyLimit = 10; // Beta users get 10 chat messages per day
 
         if (currentUsage >= dailyLimit) {
-            console.error("[Chat API] Daily chat limit reached for beta user", { userId, currentUsage, dailyLimit });
-            return NextResponse.json(
-                { error: `Daily chat limit reached (${dailyLimit} messages). Please try again tomorrow.` },
-                { status: 429 }
-            );
+            console.log("[Chat API] Daily chat limit reached for beta user", { userId, currentUsage, dailyLimit });
+
+            // Handle quota exceeded as a normal assistant message instead of error
+            const body = await request.json() as { message?: string; chatId?: string };
+            const message = body.message;
+            const chatId = body.chatId;
+
+            if (!message || typeof message !== 'string') {
+                console.error("[Chat API] Invalid request: Message is required and must be a string.", { message, chatId });
+                return NextResponse.json(
+                    { error: "Message is required and must be a string" },
+                    { status: 400 }
+                );
+            }
+
+            let currentChatId = chatId;
+
+            // Create or verify chat
+            if (!currentChatId || currentChatId === 'new') {
+                console.log("[Chat API] Creating new chat for quota exceeded message...");
+                const newChat = await db.insert(chats).values({
+                    userId,
+                }).returning();
+                currentChatId = newChat[0]!.id;
+            } else {
+                const existingChat = await db.query.chats.findFirst({
+                    where: (chat, { eq, and }) => and(
+                        eq(chat.id, currentChatId!),
+                        eq(chat.userId, userId)
+                    ),
+                });
+                if (!existingChat) {
+                    console.error(`[Chat API] Chat not found or user ${userId} is not authorized for chat ${currentChatId}.`);
+                    return NextResponse.json(
+                        { error: "Chat not found or unauthorized" },
+                        { status: 404 }
+                    );
+                }
+            }
+
+            // Save user message
+            await db.insert(messages).values({
+                chatId: currentChatId,
+                role: 'user',
+                msgText: message,
+            });
+
+            // Save quota exceeded assistant message
+            const quotaMessage = `You've reached your daily chat limit of ${dailyLimit} messages for beta users. Please try again tomorrow! 🚀`;
+            await db.insert(messages).values({
+                chatId: currentChatId,
+                role: 'assistant',
+                msgText: quotaMessage,
+                generatedInsights: "",
+                responseData: {},
+            });
+
+            // Return normal response structure
+            const responsePayload: ChatResponse = {
+                msgText: quotaMessage,
+                generatedInsights: "",
+                data: [],
+            };
+
+            const response = NextResponse.json(responsePayload);
+            response.headers.set('X-Chat-Id', currentChatId);
+            console.log("[Chat API] Returned quota exceeded message for beta user.");
+            return response;
         }
 
         // Increment usage
@@ -199,7 +262,7 @@ export async function POST(request: Request) {
             serviceType: z.string().optional().describe('Filter connections by service type (e.g., postgres, mysql, salesforce)'),
         }),
         // @ts-expect-error - AI SDK tool function typing
-        execute: async (args) => {
+        execute: async (args: { serviceType?: string }) => {
             console.log("[Tool Call] listConnections executed with args:", args);
             try {
                 const userConnections = await db.query.connections.findMany({
@@ -216,9 +279,9 @@ export async function POST(request: Request) {
                     };
                 }
 
-                const filtered = args.serviceType && (args.serviceType as string).toLowerCase() !== "all"
+                const filtered = args.serviceType && args.serviceType.toLowerCase() !== "all"
                     ? userConnections.filter(conn =>
-                        conn.serviceName.toLowerCase().includes((args.serviceType as string).toLowerCase())
+                        conn.serviceName.toLowerCase().includes(args.serviceType!.toLowerCase())
                     )
                     : userConnections;
 
@@ -247,6 +310,83 @@ export async function POST(request: Request) {
                     success: false,
                     error: error instanceof Error ? error.message : 'Unknown error',
                     connections: []
+                };
+            }
+        },
+    });
+
+    // ✅ NEW: Semantic search tool for finding relevant tables using embeddings
+    const findRelevantTablesTool = tool({
+        description: 'Find relevant tables in the connected data sources using semantic search. Use this to discover which tables are relevant to the user\'s question before querying.',
+        parameters: z.object({
+            query: z.string().describe('Natural language description of what data you need (e.g., "customer purchases and order history", "user engagement metrics")'),
+            maxResults: z.number().optional().default(5).describe('Maximum number of relevant tables to return (default: 5)')
+        }),
+        // @ts-expect-error - AI SDK tool function typing
+        execute: async (args: { query: string; maxResults?: number }) => {
+            console.log("[Tool Call] findRelevantTables executed with args:", args);
+            try {
+                // Generate embedding for the user's query
+                const { embedding: queryEmbedding } = await embed({
+                    model: google.textEmbeddingModel("text-embedding-004"),
+                    value: args.query,
+                });
+
+                // Use pgvector cosine similarity to find most similar tables
+                // The <-> operator calculates cosine distance (lower = more similar)
+                const maxResults = args.maxResults ?? 5;
+
+                // Use Drizzle's select with sql for vector similarity
+                const distance = cosineDistance(sourceTables.embedding, queryEmbedding);
+
+                const relevantTables = await db
+                    .select({
+                        id: sourceTables.id,
+                        tableName: sourceTables.tableName,
+                        summary: sourceTables.summary,
+                        rawSchema: sourceTables.rawSchema,
+                        distance: distance,
+                        sourceType: sources.fivetranServiceName,
+                    })
+                    .from(sourceTables)
+                    .innerJoin(sources, eq(sourceTables.sourceId, sources.id))
+                    .orderBy(distance)
+                    .limit(maxResults);
+
+                console.log("[Tool Logic] relevant tables: ", relevantTables);
+
+
+                if (!relevantTables || relevantTables.length === 0) {
+                    console.log("[Tool Result] findRelevantTables: No tables found");
+                    return {
+                        success: false,
+                        message: "No relevant tables found. The data source may not have been indexed yet.",
+                        tables: []
+                    };
+                }
+
+
+                const results = relevantTables.map((row) => ({
+                    tableName: row.tableName,
+                    sourceType: row.sourceType,
+                    summary: row.summary,
+                    columns: row.rawSchema,
+                    relevanceScore: (1 - (row.distance as number)).toFixed(3) // Convert distance to similarity score
+                }));
+
+                console.log(`[Tool Result] findRelevantTables: Found ${results.length} relevant tables`);
+                return {
+                    success: true,
+                    tables: results,
+                    count: results.length,
+                    note: "These tables were found using semantic similarity to your query. Use the listConnections tool to see full schemaNames."
+                };
+            } catch (error) {
+                console.error("[Tool Error] findRelevantTables failed:", error);
+                return {
+                    success: false,
+                    error: error instanceof Error ? error.message : 'Unknown error',
+                    tables: []
                 };
             }
         },
@@ -395,38 +535,61 @@ msgText: A friendly, conversational summary of your findings in business terms. 
 data: An array of data objects. The dataType must match the dataKey from your tool call. be sure to include chartTitle for context. rewrite variable names to be human readable (e.g., active_users -> "Active Users").
 generatedInsights: EMPTY by default. ONLY populate this if you think the message text alone isn't sufficient and / or too long. This is for deeper analysis, recommendations, or technical details the user specifically requests.
 chatTitle: ONLY for the FIRST message in a new chat. Make it a concise, descriptive title (max 50 chars).
-Rule 2: The Mandatory Discovery Workflow (INTERNAL & SILENT)
-You MUST follow this exact sequence to prevent hallucinations. NEVER use guessed or assumed schema, table, or column names.
-listConnections: Silently run this FIRST to get a list of all available data source schemas.
-getDatasetTables: Silently run this for EACH relevant schema to get all verifiable table and column names.
-Analyze & Choose: Internally decide which verified tables/columns are needed to answer the user's question.
-executeQuery: Only now can you run a query with the verified names.
+
+Rule 2: The NEW Semantic Search Workflow (EFFICIENT & ACCURATE)
+You MUST follow this exact sequence using semantic search to find relevant tables:
+1. findRelevantTables: Use this FIRST with a natural language description of what data you need. This uses AI embeddings to find the most relevant tables.
+   - Example: findRelevantTables({query: "customer orders and purchase history", maxResults: 5})
+   - This returns tables with their summaries and relevance scores
+2. listConnections: ALWAYS call this immediately after findRelevantTables to get the full BigQuery schema names for the data sources.
+   - This gives you the complete dataset names needed for queries
+3. Analyze Results: Review the returned tables and connection info to determine which ones have the data you need
+4. executeQuery: Use the schema names from listConnections and table names from findRelevantTables to construct full table paths like \`project.dataset.table\`
+5. NEVER use getDatasetTables unless findRelevantTables returns no results
+
 Rule 3: Tool Parameter Requirements (STRICT)
 ALL parameters for ALL tools are MANDATORY. Never call a tool with missing parameters.
-listConnections({serviceType: "..."})
-serviceType: REQUIRED. If the user doesn't specify, use "all" or "".
-getDatasetTables({schemaName: "..."})
-schemaName: REQUIRED. Must be an exact name discovered via listConnections.
+
+findRelevantTables({query: "...", maxResults: ...})
+query: REQUIRED. A natural language description of what data you're looking for
+maxResults: OPTIONAL. Defaults to 5. Use 3-10 depending on query complexity
+
 executeQuery({tableName: "...", query: "...", maxResults: ..., dataKey: "..."})
-tableName: REQUIRED. Full, verified path (project.dataset.table).
-query: REQUIRED. A complete SQL query string.
-maxResults: REQUIRED. Default to 1000 if unsure.
-dataKey: REQUIRED. Choose a key based on the user's intent and desired visualization:
-Time Series → "line_chart_data"
-Categorical Comparison → "bar_chart_data"
-Proportions/Parts of a Whole → "pie_chart_data" or "doughnut_chart_data"
-Detailed Records → "table_data"
-General/Default → "final_data"
+tableName: REQUIRED. Full, verified path from findRelevantTables results (project.dataset.table)
+query: REQUIRED. A complete SQL query string
+maxResults: REQUIRED. Default to 1000 if unsure
+dataKey: REQUIRED. Choose based on visualization type:
+  Time Series → "line_chart_data"
+  Categorical Comparison → "bar_chart_data"
+  Proportions/Parts of a Whole → "pie_chart_data" or "doughnut_chart_data"
+  Detailed Records → "table_data"
+  General/Default → "final_data"
+
+listConnections({serviceType: "..."}): ONLY use as fallback if findRelevantTables fails
+getDatasetTables({schemaName: "..."}): ONLY use as fallback if findRelevantTables fails
+
 Rule 4: SQL Generation & Data Formatting
-Verified Names Only: Queries MUST use table and column names verified by the discovery workflow.
-Always Use LIMIT: Every query MUST have a LIMIT clause (e.g., LIMIT 1000).
-Use Standard SQL: JOINs, aggregations (COUNT, SUM, AVG), and WHERE clauses are all encouraged.
-Prefer Recent Data: When appropriate, filter for recent time periods.
-Date Formatting: Dates in the final JSON data MUST be simple strings (e.g., "2025-10-06").
+Verified Names Only: Use ONLY table and column names returned by findRelevantTables
+Always Use LIMIT: Every query MUST have a LIMIT clause (e.g., LIMIT 1000)
+Use Standard SQL: JOINs, aggregations (COUNT, SUM, AVG), and WHERE clauses are encouraged
+Prefer Recent Data: When appropriate, filter for recent time periods
+Date Formatting: Dates in the final JSON data MUST be simple strings (e.g., "2025-10-06")
+
 Rule 5: Privacy & User Communication
-NEVER Expose Schema: Do NOT show the user any actual table names, schema names, column names, or database structures in your msgText.
-Business-Friendly Language: Explain your findings in relatable business terms, not technical jargon.
-Handle Missing Data: If you can't find relevant data, inform the user that the necessary data source may not be connected, without getting technical.`;
+NEVER Expose Schema: Do NOT show the user any actual table names, schema names, column names, or database structures in your msgText
+Business-Friendly Language: Explain your findings in relatable business terms, not technical jargon
+Handle Missing Data: If you can't find relevant data, inform the user that the necessary data source may not be connected, without getting technical
+
+Rule 6: Data Presentation & Filtering (USER-FRIENDLY ONLY)
+ALWAYS filter data to show only what's reasonable and valuable to the user:
+- EXCLUDE platform-specific IDs and URNs from queries: fivetran_connection_id, source_id, _share_entity_urn, urn:li:share:*, entity_id, external_id, etc.
+- EXCLUDE null/empty valued columns from SELECT statements unless they contain meaningful data
+- EXCLUDE technical metadata columns from queries: created_at, updated_at, _fivetran_synced, _fivetran_id, etc. unless relevant to the analysis
+- PRIORITIZE business-relevant columns only: names, amounts, dates, categories, metrics, descriptions
+- For table_data results, limit to 10-20 most relevant columns maximum
+- Use human-readable column names in chart titles and data (convert snake_case to "Title Case")
+- Focus on actionable insights over raw data dumps
+- NEVER include platform identifiers in SELECT statements unless the user specifically asks for them instead use name or title columns if exists.`;
 
     console.log("[Chat API] Starting AI generation with generateText");
 
@@ -440,6 +603,7 @@ Handle Missing Data: If you can't find relevant data, inform the user that the n
             { role: 'user', content: message ?? '' }
         ],
         tools: {
+            findRelevantTables: findRelevantTablesTool,
             listConnections: listConnectionsTool,
             executeQuery: executeQueryTool,
             getDatasetTables: getDatasetTablesTool,
@@ -527,6 +691,7 @@ Handle Missing Data: If you can't find relevant data, inform the user that the n
         }
 
         // Transform the AI response data to match the expected allData format
+        // Keep both the old format (for backward compatibility) and new format (with chartTitle)
         for (const dataItem of aiResponse.data) {
             allData[dataItem.dataType] = dataItem.data;
         }
@@ -609,13 +774,13 @@ Handle Missing Data: If you can't find relevant data, inform the user that the n
 
     // Create formatted completion text for database storage (backward compatibility)
     // Note: content field removed from schema, using structured fields instead
-
+    // Save in new format (array with dataType, chartTitle, and data) to preserve chartTitle
     await db.insert(messages).values({
         chatId: currentChatId,
         role: 'assistant',
         msgText: aiResponse.msgText,
         generatedInsights: aiResponse.generatedInsights ?? "",
-        responseData: allData,
+        responseData: aiResponse.data, // Save the full structured data array with chartTitle
     });
 
     // Update chat title if this is a new chat and a title was generated

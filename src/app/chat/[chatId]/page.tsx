@@ -159,7 +159,12 @@ function AnalysisContent({ response }: { response: ChatResponse }) {
                     f.toLowerCase().includes("name") ||
                     f.toLowerCase().includes("category") ||
                     f.toLowerCase().includes("status") ||
-                    f.toLowerCase().includes("type"),
+                    f.toLowerCase().includes("type") ||
+                    f.toLowerCase().includes("content") ||
+                    f.toLowerCase().includes("post") ||
+                    f.toLowerCase().includes("text") ||
+                    f.toLowerCase().includes("title") ||
+                    f.toLowerCase().includes("label"),
                 ) ?? fields[0];
 
               const valueField = fields.find(
@@ -285,7 +290,6 @@ function AnalysisPane() {
         <div className="space-y-4">
           {latestResponse.data.map((dataItem, index) => {
             const { dataType, chartTitle, data: dataArray } = dataItem;
-            console.log(dataItem);
 
             if (!Array.isArray(dataArray) || dataArray.length === 0) {
               return null;
@@ -339,7 +343,12 @@ function AnalysisPane() {
                         f.toLowerCase().includes("name") ||
                         f.toLowerCase().includes("category") ||
                         f.toLowerCase().includes("status") ||
-                        f.toLowerCase().includes("type"),
+                        f.toLowerCase().includes("type") ||
+                        f.toLowerCase().includes("content") ||
+                        f.toLowerCase().includes("post") ||
+                        f.toLowerCase().includes("text") ||
+                        f.toLowerCase().includes("title") ||
+                        f.toLowerCase().includes("label"),
                     ) ?? fields[0];
 
                   const valueField = fields.find(
@@ -526,32 +535,72 @@ function ChatView() {
       lastAssistantData?.responseData &&
       typeof lastAssistantData.responseData === "object"
     ) {
-      Object.entries(
-        lastAssistantData.responseData as Record<
-          string,
-          Record<string, unknown>[]
-        >,
-      ).forEach(([key, data]) => {
-        const typedData = Array.isArray(data) ? data : [];
-        setData(key, typedData);
-      });
+      // Check if responseData is in new format (array with dataType, chartTitle, data)
+      // or old format (object with keys as dataTypes)
+      if (Array.isArray(lastAssistantData.responseData)) {
+        // New format - extract data for backward compatibility
+        (
+          lastAssistantData.responseData as Array<{
+            dataType: string;
+            chartTitle: string;
+            data: Record<string, unknown>[];
+          }>
+        ).forEach((item) => {
+          if (item.dataType && Array.isArray(item.data)) {
+            setData(item.dataType, item.data);
+          }
+        });
+      } else {
+        // Old format - use as-is
+        Object.entries(
+          lastAssistantData.responseData as Record<
+            string,
+            Record<string, unknown>[]
+          >,
+        ).forEach(([key, data]) => {
+          const typedData = Array.isArray(data) ? data : [];
+          setData(key, typedData);
+        });
+      }
     }
   }, [lastAssistantData, setData]);
 
   // Update latest response when lastAssistantData changes
   useEffect(() => {
     if (lastAssistantData) {
-      // Transform old format to new format with proper chartTitle
-      const transformedData = Object.entries(
-        lastAssistantData.responseData as Record<
-          string,
-          Record<string, unknown>[]
-        >,
-      ).map(([dataType, data]) => ({
-        dataType,
-        chartTitle: "", // Will be set by the rendering logic
-        data: Array.isArray(data) ? data : [],
-      }));
+      let transformedData: Array<{
+        dataType: string;
+        chartTitle: string;
+        data: Record<string, unknown>[];
+      }>;
+
+      // Check if responseData is in new format (array) or old format (object)
+      if (Array.isArray(lastAssistantData.responseData)) {
+        // New format - use as-is
+        transformedData = (
+          lastAssistantData.responseData as Array<{
+            dataType?: string;
+            chartTitle?: string;
+            data?: Record<string, unknown>[];
+          }>
+        ).map((item) => ({
+          dataType: item.dataType ?? "unknown",
+          chartTitle: item.chartTitle ?? "",
+          data: Array.isArray(item.data) ? item.data : [],
+        }));
+      } else {
+        // Old format - transform to new format
+        transformedData = Object.entries(
+          lastAssistantData.responseData as Record<
+            string,
+            Record<string, unknown>[]
+          >,
+        ).map(([dataType, data]) => ({
+          dataType,
+          chartTitle: "", // Old format doesn't have chartTitle
+          data: Array.isArray(data) ? data : [],
+        }));
+      }
 
       setLatestResponse({
         msgText: lastAssistantData.msgText,

@@ -122,8 +122,8 @@ export const authConfig = {
         }
       }
 
-      // If we don't have tier in token but have user id, fetch from database
-      if (!token.tier && token.id) {
+      // Always fetch the latest tier from database to keep session updated
+      if (token.id) {
         const userRecord = await db
           .select({ tier: users.tier })
           .from(users)
