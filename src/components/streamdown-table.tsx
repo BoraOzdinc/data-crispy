@@ -143,9 +143,7 @@ export function StreamdownTable({
               rows.map((row, rowIndex) => (
                 <TableRow key={rowIndex}>
                   {row.map((cell, cellIndex) => (
-                    <TableCell key={cellIndex}>
-                      {cell}
-                    </TableCell>
+                    <TableCell key={cellIndex}>{cell}</TableCell>
                   ))}
                 </TableRow>
               ))
