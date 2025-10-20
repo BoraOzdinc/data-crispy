@@ -407,13 +407,14 @@ export async function POST(request: Request) {
                 // Create BigQuery client inside the function to avoid serialization issues
                 const bigquery = new BigQuery({ projectId: env.GOOGLE_CLOUD_PROJECT_ID, credentials });
                 // Validate table name has project ID
-                const hasProjectId = args.tableName.includes(projectId);
-                if (!hasProjectId) {
+                const currentProjectId = env.GOOGLE_CLOUD_PROJECT_ID;
+                const hasProjectId = currentProjectId ? args.tableName.includes(currentProjectId) : true;
+                if (!hasProjectId && currentProjectId) {
                     console.warn("[Tool Result] executeQuery: Table name missing project ID.", { tableName: args.tableName });
                     return {
                         success: false,
-                        error: `Table name must include project ID. Use format: \`${projectId}.dataset.table\``,
-                        hint: `Example: \`${projectId}.your_dataset.your_table\``
+                        error: `Table name must include project ID. Use format: \`${currentProjectId}.dataset.table\``,
+                        hint: `Example: \`${currentProjectId}.your_dataset.your_table\``
                     };
                 }
 
