@@ -1,10 +1,10 @@
-import { and, eq, ne, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
     createTRPCRouter,
     protectedProcedure,
 } from "~/server/api/trpc";
-import { connections, connectorTypeIcons, connectorTypes, connectorTypeSupportedFeatures } from "~/server/db/schema";
+import { connections, connectorTypeIcons, connectorTypes, connectorTypeSupportedFeatures, users } from "~/server/db/schema";
 
 export const connectionsRouter = createTRPCRouter({
     list: protectedProcedure.query(async ({ ctx }) => {
@@ -98,26 +98,53 @@ export const connectionsRouter = createTRPCRouter({
         };
     }),
 
-    getConnectorTypes: protectedProcedure.query(async ({ ctx }) => {
-        const connectorTypesWithRelations = await ctx.db.query.connectorTypes.findMany({
-            where: and(
-                eq(connectorTypes.serviceStatus, 'general_availability'),
-                ne(connectorTypes.type, 'Database'),
-                ne(connectorTypes.type, 'File')
-            ),
-            with: {
-                icons: true,
-                supportedFeatures: true,
-            },
-        });
+    getConnectorTypes: protectedProcedure.query(async () => {
+        const response = await fetch('https://api.fivetran.com/public/connector-types');
 
-        return connectorTypesWithRelations;
+        if (!response.ok) {
+            throw new Error(`Failed to fetch connector types: ${response.statusText}`);
+        }
+
+        const data = await response.json() as ConnectorTypes;
+
+        // Filter to only include general_availability connectors, excluding Database and File types
+        const filteredConnectors = data.data
+            .filter(
+                (connector) =>
+                    connector.service_status === ServiceStatus.GeneralAvailability &&
+                    connector.type !== Type.Database &&
+                    connector.type !== Type.File
+            )
+            .map((connector) => ({
+                id: connector.id,
+                name: connector.name,
+                type: connector.type,
+                description: connector.description ?? null,
+                iconUrl: connector.icon_url,
+                icons: connector.icons,
+                linkToDocs: connector.link_to_docs,
+                connectorClass: connector.connector_class,
+                linkToErd: connector.link_to_erd ?? null,
+                serviceStatus: connector.service_status,
+                supportedFeatures: connector.supported_features,
+            }));
+
+        return filteredConnectors;
     }),
 
     create: protectedProcedure
         .input(z.object({ serviceName: z.string() }))
         .mutation(async ({ ctx, input }) => {
             const userId = ctx.session.user.id;
+
+            // Verify user exists in database
+            const userRecord = await ctx.db.query.users.findFirst({
+                where: eq(users.id, userId),
+            });
+
+            if (!userRecord) {
+                throw new Error('User not found in database. Please log out and log back in.');
+            }
 
             // Check if user is beta tier and enforce connection limits
             const userTier = ctx.session.user.tier;

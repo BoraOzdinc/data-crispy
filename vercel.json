@@ -5,8 +5,17 @@
     },
     "src/app/api/embeddings/generate/route.ts": {
       "maxDuration": 300
+    },
+    "src/app/api/cron/process-embeddings/route.ts": {
+      "maxDuration": 300
     }
   },
+  "crons": [
+    {
+      "path": "/api/cron/process-embeddings",
+      "schedule": "*/5 * * * *"
+    }
+  ],
   "headers": [
     {
       "source": "/api/webhooks/(.*)",

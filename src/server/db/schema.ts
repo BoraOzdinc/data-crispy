@@ -109,6 +109,11 @@ export const connections = createTable("connection", (d) => ({
   updateState: d.varchar({ length: 50 }),
   schemaStatus: d.varchar({ length: 50 }),
   succeededAt: d.timestamp({ mode: "date", withTimezone: true }),
+  // Embedding processing fields
+  needsEmbedding: d.boolean().default(false).notNull(),
+  lastEmbeddingAt: d.timestamp({ mode: "date", withTimezone: true }),
+  embeddingStatus: d.varchar({ length: 50 }), // pending | processing | completed | failed
+  embeddingError: d.text(),
 }));
 
 export type Connection = InferSelectModel<typeof connections>;

@@ -100,7 +100,7 @@ const ConnectorCard = ({
 
   return (
     <>
-      <Card className="relative flex flex-col items-center gap-3 p-6 transition-all hover:shadow-md">
+      <Card className="relative flex h-full flex-col items-center gap-3 p-6 transition-all hover:shadow-md">
         {isConnected && onDelete && (
           <Button
             variant="ghost"
@@ -142,60 +142,62 @@ const ConnectorCard = ({
           lastSyncText && (
             <p className="text-xs text-gray-500">Last synced: {lastSyncText}</p>
           )}
-        <Button
-          className="mt-2 w-full"
-          variant={isConnected ? "secondary" : "default"}
-          onClick={onConnect}
-          disabled={isConnected || isAuthenticating}
-        >
-          {isAuthenticating ? (
-            <>
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              Connecting...
-            </>
-          ) : isConnected ? (
-            <>
-              <Check className="mr-2 h-4 w-4" />
-              Connected
-            </>
-          ) : (
-            "Connect"
+        <div className="mt-auto w-full space-y-2 pt-4">
+          <Button
+            className="w-full"
+            variant={isConnected ? "secondary" : "default"}
+            onClick={onConnect}
+            disabled={isConnected || isAuthenticating}
+          >
+            {isAuthenticating ? (
+              <>
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                Connecting...
+              </>
+            ) : isConnected ? (
+              <>
+                <Check className="mr-2 h-4 w-4" />
+                Connected
+              </>
+            ) : (
+              "Connect"
+            )}
+          </Button>
+          {isIncomplete && onComplete && (
+            <Button
+              className="w-full"
+              variant="default"
+              onClick={() => onComplete(connectionData.id)}
+              disabled={isCompleting}
+            >
+              {isCompleting ? (
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  Loading...
+                </>
+              ) : (
+                "Complete Connection"
+              )}
+            </Button>
           )}
-        </Button>
-        {isIncomplete && onComplete && (
-          <Button
-            className="w-full"
-            variant="default"
-            onClick={() => onComplete(connectionData.id)}
-            disabled={isCompleting}
-          >
-            {isCompleting ? (
-              <>
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                Loading...
-              </>
-            ) : (
-              "Complete Connection"
-            )}
-          </Button>
-        )}
-        {canSync && onSync && (
-          <Button
-            className="w-full"
-            variant="outline"
-            onClick={() => onSync(connectionData.id)}
-            disabled={Boolean(isSyncing) || Boolean(isSyncingFromStatus)}
-          >
-            {isSyncing ? (
-              <>
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                Syncing...
-              </>
-            ) : (
-              "Sync Data"
-            )}
-          </Button>
-        )}
+          {canSync && onSync && (
+            <Button
+              className="w-full"
+              variant="outline"
+              onClick={() => onSync(connectionData.id)}
+              disabled={Boolean(isSyncing) || Boolean(isSyncingFromStatus)}
+            >
+              {isSyncing ? (
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  Syncing...
+                </>
+              ) : (
+                "Sync Data"
+              )}
+            </Button>
+          )}
+        </div>
       </Card>
 
       <Dialog open={showDeleteDialog} onOpenChange={setShowDeleteDialog}>
@@ -307,16 +309,8 @@ export default function Connections() {
     connectionList.some((conn) => conn.serviceName === source.id),
   );
 
-  const recommendedSources = filteredSources.filter(
-    (source) =>
-      source.connectorClass === "lite" &&
-      !connectionList.some((conn) => conn.serviceName === source.id),
-  );
-
-  const paidSources = filteredSources.filter(
-    (source) =>
-      source.connectorClass === "standard" &&
-      !connectionList.some((conn) => conn.serviceName === source.id),
+  const availableSources = filteredSources.filter(
+    (source) => !connectionList.some((conn) => conn.serviceName === source.id),
   );
 
   return (
@@ -361,7 +355,7 @@ export default function Connections() {
           {connectedSources.length > 0 && (
             <div className="mb-8">
               <h2 className="mb-4 text-xl font-semibold">Connected</h2>
-              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-5">
                 {connectedSources.map((source) => {
                   const connectionData = connectionList.find(
                     (conn) => conn.serviceName === source.id,
@@ -387,33 +381,14 @@ export default function Connections() {
             </div>
           )}
 
-          {/* Recommended Connectors */}
-          {recommendedSources.length > 0 && (
+          {/* Available Connectors */}
+          {availableSources.length > 0 && (
             <div className="mb-8">
-              <h2 className="mb-4 text-xl font-semibold">Recommended</h2>
-              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-                {recommendedSources.map((source) => (
-                  <ConnectorCard
-                    key={source.id}
-                    connector={source}
-                    isConnected={false}
-                    isAuthenticating={
-                      createConnection.isPending &&
-                      createConnection.variables?.serviceName === source.id
-                    }
-                    onConnect={() => handleConnect(source.id)}
-                  />
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Paid Connectors */}
-          {paidSources.length > 0 && (
-            <div className="mb-8">
-              <h2 className="mb-4 text-xl font-semibold">Paid Connectors</h2>
-              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-                {paidSources.map((source) => (
+              <h2 className="mb-4 text-xl font-semibold">
+                Available Connectors
+              </h2>
+              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-5">
+                {availableSources.map((source) => (
                   <ConnectorCard
                     key={source.id}
                     connector={source}
