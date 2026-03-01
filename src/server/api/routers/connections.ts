@@ -12,6 +12,69 @@ export const connectionsRouter = createTRPCRouter({
             where: eq(connections.userId, ctx.session.user.id),
         });
 
+        // Auto-refresh status from Fivetran API for connections that need updating
+        const syncingConnections = userConnections.filter(
+            (c) => c.syncState === "syncing" ||
+                   c.setupState === "incomplete" ||
+                   c.updateState === "delayed_on_error"
+        );
+
+        if (syncingConnections.length > 0) {
+            const apiKey = process.env.FIVETRAN_API_KEY;
+            const apiSecret = process.env.FIVETRAN_API_SECRET;
+
+            if (apiKey && apiSecret) {
+                const authHeader = `Basic ${Buffer.from(`${apiKey}:${apiSecret}`).toString('base64')}`;
+
+                await Promise.allSettled(
+                    syncingConnections.map(async (connection) => {
+                        try {
+                            const res = await fetch(
+                                `https://api.fivetran.com/v1/connections/${connection.fivetranConnectionId}`,
+                                { headers: { Authorization: authHeader } }
+                            );
+                            if (!res.ok) return;
+
+                            const data = await res.json() as {
+                                data: {
+                                    succeeded_at: string;
+                                    status: {
+                                        setup_state: string;
+                                        sync_state: string;
+                                        update_state: string;
+                                        schema_status?: string;
+                                    };
+                                };
+                            };
+
+                            // Update local DB with live status
+                            connection.setupState = data.data.status.setup_state;
+                            connection.syncState = data.data.status.sync_state;
+                            connection.updateState = data.data.status.update_state;
+                            connection.schemaStatus = data.data.status.schema_status ?? null;
+                            connection.succeededAt = data.data.succeeded_at
+                                ? new Date(data.data.succeeded_at)
+                                : connection.succeededAt;
+
+                            await ctx.db.update(connections)
+                                .set({
+                                    setupState: data.data.status.setup_state,
+                                    syncState: data.data.status.sync_state,
+                                    updateState: data.data.status.update_state,
+                                    schemaStatus: data.data.status.schema_status,
+                                    succeededAt: data.data.succeeded_at
+                                        ? new Date(data.data.succeeded_at)
+                                        : undefined,
+                                })
+                                .where(eq(connections.id, connection.id));
+                        } catch (error) {
+                            console.warn(`[Connections] Failed to refresh status for ${connection.id}:`, error);
+                        }
+                    })
+                );
+            }
+        }
+
         // Map connections to include status from stored data
         return userConnections.map((connection) => ({
             serviceName: connection.serviceName,
@@ -177,7 +240,7 @@ export const connectionsRouter = createTRPCRouter({
                     service: input.serviceName,
                     run_setup_tests: false,
                     connect_card_config: {
-                        redirect_uri: process.env.FIVETRAN_REDIRECT_URI ?? '/connections/callback',
+                        redirect_uri: process.env.FIVETRAN_REDIRECT_URI ?? `${process.env.NEXTAUTH_URL ?? `https://${process.env.VERCEL_URL}`}/connections/callback/fivetran`,
                     },
                     config: { schema: schemaName },
                 }),
@@ -295,7 +358,7 @@ export const connectionsRouter = createTRPCRouter({
                     },
                     body: JSON.stringify({
                         connect_card_config: {
-                            redirect_uri: process.env.FIVETRAN_REDIRECT_URI ?? '/connections/callback',
+                            redirect_uri: process.env.FIVETRAN_REDIRECT_URI ?? `${process.env.NEXTAUTH_URL ?? `https://${process.env.VERCEL_URL}`}/connections/callback/fivetran`,
                         },
                     }),
                 }

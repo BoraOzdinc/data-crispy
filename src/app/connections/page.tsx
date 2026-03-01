@@ -245,7 +245,7 @@ export default function Connections() {
 
   const { data: connectionList = [] } = api.connections.list.useQuery(
     undefined,
-    { refetchInterval: 10000 },
+    { refetchInterval: 10000, refetchOnWindowFocus: true },
   );
 
   const { data: connectorTypes = [] } =

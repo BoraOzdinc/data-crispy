@@ -302,8 +302,200 @@ export const POST = Webhooks({
 
         } catch (error) {
             console.error('Error in onSubscriptionUpdated:', error);
-            // Optionally, you could throw the error to make the webhook fail and retry
-            // throw error;
+        }
+    },
+    onSubscriptionRevoked: async (payload) => {
+        try {
+            if (!payload.data.customer?.externalId) {
+                console.error('No external customer ID found in subscription revoked payload');
+                return;
+            }
+
+            const revokedUser = await db
+                .select()
+                .from(users)
+                .where(eq(users.id, payload.data.customer.externalId))
+                .limit(1);
+
+            if (!revokedUser[0]) {
+                console.error(`No user found with external ID: ${payload.data.customer.externalId}`);
+                return;
+            }
+
+            // Revoke tier - user loses paid features
+            await db
+                .update(users)
+                .set({ tier: null })
+                .where(eq(users.id, payload.data.customer.externalId));
+
+            console.log(`Subscription revoked for user ${revokedUser[0].email} - tier set to null`);
+
+        } catch (error) {
+            console.error('Error in onSubscriptionRevoked:', error);
+        }
+    },
+    onSubscriptionCanceled: async (payload) => {
+        try {
+            if (!payload.data.customer?.externalId) {
+                console.error('No external customer ID found in subscription canceled payload');
+                return;
+            }
+
+            const canceledUser = await db
+                .select()
+                .from(users)
+                .where(eq(users.id, payload.data.customer.externalId))
+                .limit(1);
+
+            if (!canceledUser[0]) {
+                console.error(`No user found with external ID: ${payload.data.customer.externalId}`);
+                return;
+            }
+
+            // Log cancellation - user still has access until period end (revoked event handles actual removal)
+            console.log(`Subscription canceled for user ${canceledUser[0].email} - access continues until period end`);
+
+        } catch (error) {
+            console.error('Error in onSubscriptionCanceled:', error);
+        }
+    },
+    onSubscriptionActive: async (payload) => {
+        try {
+            if (!payload.data.customer?.externalId) {
+                console.error('No external customer ID found in subscription active payload');
+                return;
+            }
+
+            // Fetch plans to determine tier
+            const plans = await polar.products.list({ isArchived: false });
+
+            const activeUser = await db
+                .select()
+                .from(users)
+                .where(eq(users.id, payload.data.customer.externalId))
+                .limit(1);
+
+            if (!activeUser[0]) {
+                console.error(`No user found with external ID: ${payload.data.customer.externalId}`);
+                return;
+            }
+
+            if (!payload.data.productId) {
+                console.error('No product ID found in subscription active payload');
+                return;
+            }
+
+            const subscribedPlan = plans.result.items.find(
+                (plan) => plan.id === payload.data.productId
+            );
+
+            if (!subscribedPlan?.metadata?.tier) {
+                console.error(`No tier metadata found for product: ${payload.data.productId}`);
+                return;
+            }
+
+            const tierValue = typeof subscribedPlan.metadata.tier === 'string'
+                ? subscribedPlan.metadata.tier
+                : String(subscribedPlan.metadata.tier);
+
+            // Ensure user has the correct tier (handles edge cases where created/updated events were missed)
+            const updateData: { tier: string; polarCustomerId?: string } = { tier: tierValue };
+            if (!activeUser[0].polarCustomerId && payload.data.customer?.id) {
+                updateData.polarCustomerId = payload.data.customer.id;
+            }
+
+            await db
+                .update(users)
+                .set(updateData)
+                .where(eq(users.id, payload.data.customer.externalId));
+
+            console.log(`Subscription active for user ${activeUser[0].email} - tier set to ${tierValue}`);
+
+        } catch (error) {
+            console.error('Error in onSubscriptionActive:', error);
+        }
+    },
+    onSubscriptionUncanceled: async (payload) => {
+        try {
+            if (!payload.data.customer?.externalId) {
+                console.error('No external customer ID found in subscription uncanceled payload');
+                return;
+            }
+
+            const uncanceledUser = await db
+                .select()
+                .from(users)
+                .where(eq(users.id, payload.data.customer.externalId))
+                .limit(1);
+
+            if (!uncanceledUser[0]) {
+                console.error(`No user found with external ID: ${payload.data.customer.externalId}`);
+                return;
+            }
+
+            // User reversed their cancellation - log it (tier is still active, no change needed)
+            console.log(`Subscription uncanceled for user ${uncanceledUser[0].email} - cancellation reversed`);
+
+        } catch (error) {
+            console.error('Error in onSubscriptionUncanceled:', error);
+        }
+    },
+    onOrderRefunded: async (payload) => {
+        try {
+            const orderData = payload.data as { customer?: { externalId?: string }; subscription_id?: string };
+
+            if (!orderData.customer?.externalId) {
+                console.error('No external customer ID found in order refunded payload');
+                return;
+            }
+
+            const refundedUser = await db
+                .select()
+                .from(users)
+                .where(eq(users.id, orderData.customer.externalId))
+                .limit(1);
+
+            if (!refundedUser[0]) {
+                console.error(`No user found with external ID: ${orderData.customer.externalId}`);
+                return;
+            }
+
+            // Log refund - tier revocation is handled by onSubscriptionRevoked if Polar cancels the subscription
+            // If manual intervention is needed, this log helps identify affected users
+            console.warn(`Order refunded for user ${refundedUser[0].email} - manual review may be needed`);
+
+        } catch (error) {
+            console.error('Error in onOrderRefunded:', error);
+        }
+    },
+    onCustomerDeleted: async (customer) => {
+        try {
+            if (!customer.data.id) {
+                console.error('No customer ID found in customer deleted payload');
+                return;
+            }
+
+            // Find user by polar customer ID and clear the reference
+            const existingUser = await db
+                .select()
+                .from(users)
+                .where(eq(users.polarCustomerId, customer.data.id))
+                .limit(1);
+
+            if (!existingUser[0]) {
+                console.error(`No user found with polar customer ID: ${customer.data.id}`);
+                return;
+            }
+
+            await db
+                .update(users)
+                .set({ polarCustomerId: null })
+                .where(eq(users.polarCustomerId, customer.data.id));
+
+            console.log(`Cleared polar customer ID for user ${existingUser[0].email} after customer deletion`);
+
+        } catch (error) {
+            console.error('Error in onCustomerDeleted:', error);
         }
     }
 });

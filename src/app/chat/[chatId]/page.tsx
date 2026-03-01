@@ -1,7 +1,8 @@
 "use client";
 
 import { useMutation } from "@tanstack/react-query";
-import { Send } from "lucide-react";
+import { Database, Send } from "lucide-react";
+import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import type { KeyboardEvent, ReactNode } from "react";
 import {
@@ -54,8 +55,8 @@ interface ChatMutationInput {
   chatId?: string;
 }
 
-// Custom hook for chat mutation
-function useChatMutation() {
+// Custom hook for chat mutation with streaming status support
+function useChatMutation(onStatusUpdate?: (status: string) => void) {
   return useMutation({
     mutationFn: async ({
       message,
@@ -75,16 +76,72 @@ function useChatMutation() {
         throw new Error(`Request failed: ${response.status} ${errorBody}`);
       }
 
-      const chatResponse = (await response.json()) as ChatResponse;
+      const newChatId = response.headers.get("X-Chat-Id");
 
-      // If this was a new chat, the backend might include a chatId
-      const newChatId =
-        chatResponse.chatId ?? response.headers.get("X-Chat-Id");
-      if (newChatId) {
-        return { ...chatResponse, chatId: newChatId };
+      // Read the streaming response
+      const reader = response.body?.getReader();
+      if (!reader) {
+        throw new Error("No response body");
       }
 
-      return chatResponse;
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let finalResult: ChatResponse | null = null;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+
+        // Process complete lines (newline-delimited JSON)
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? ""; // Keep incomplete line in buffer
+
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          try {
+            const event = JSON.parse(line) as {
+              type: string;
+              message?: string;
+              data?: ChatResponse;
+            };
+            if (event.type === "status" && event.message) {
+              onStatusUpdate?.(event.message);
+            } else if (event.type === "result" && event.data) {
+              finalResult = event.data;
+            }
+          } catch {
+            // Skip malformed lines
+          }
+        }
+      }
+
+      // Process any remaining buffer
+      if (buffer.trim()) {
+        try {
+          const event = JSON.parse(buffer) as {
+            type: string;
+            message?: string;
+            data?: ChatResponse;
+          };
+          if (event.type === "result" && event.data) {
+            finalResult = event.data;
+          }
+        } catch {
+          // Skip
+        }
+      }
+
+      if (!finalResult) {
+        throw new Error("No result received from AI");
+      }
+
+      if (newChatId) {
+        return { ...finalResult, chatId: newChatId };
+      }
+
+      return finalResult;
     },
   });
 }
@@ -272,19 +329,42 @@ function AnalysisPane() {
   }
 
   if (latestResponse) {
-    return (
-      <div className="space-y-6">
-        {/* Insights Section */}
-        <div className="rounded-lg bg-white p-6 shadow-sm">
-          <h3 className="mb-4 text-lg font-semibold text-gray-900">
-            Generated Insights
-          </h3>
-          <div className="prose prose-sm max-w-none">
-            <Streamdown>
-              {latestResponse.generatedInsights ?? "No insights available."}
-            </Streamdown>
+    const hasInsights = latestResponse.generatedInsights && latestResponse.generatedInsights.trim() !== "";
+    const hasData = latestResponse.data.some(
+      (d) => Array.isArray(d.data) && d.data.length > 0,
+    );
+
+    // If response has no insights and no data, show default empty state
+    if (!hasInsights && !hasData) {
+      return (
+        <div className="flex h-full items-center justify-center text-center">
+          <div>
+            <h2 className="text-xl font-semibold text-gray-800">
+              Analysis & Insights
+            </h2>
+            <p className="text-gray-600">
+              Your generated insights, charts, and tables will appear here.
+            </p>
           </div>
         </div>
+      );
+    }
+
+    return (
+      <div className="space-y-6">
+        {/* Insights Section - only show when insights exist */}
+        {hasInsights && (
+          <div className="rounded-lg bg-white p-6 shadow-sm">
+            <h3 className="mb-4 text-lg font-semibold text-gray-900">
+              Generated Insights
+            </h3>
+            <div className="prose prose-sm max-w-none">
+              <Streamdown>
+                {latestResponse.generatedInsights!}
+              </Streamdown>
+            </div>
+          </div>
+        )}
 
         {/* Data Visualizations */}
         <div className="space-y-4">
@@ -468,13 +548,21 @@ function ChatView() {
     setIsLoading,
     setLatestResponse,
     latestResponse,
+    aiStatus,
+    setAiStatus,
   } = useChat();
   const { setData } = useData();
 
   const [inputValue, setInputValue] = useState("");
 
-  // Use the chat mutation hook
-  const chatMutation = useChatMutation();
+  // Check if user has any data connections
+  const { data: connectionList } = api.connections.list.useQuery();
+  const hasConnections = (connectionList?.length ?? 0) > 0;
+
+  // Use the chat mutation hook with status callback
+  const chatMutation = useChatMutation((status) => {
+    setAiStatus(status);
+  });
 
   // Load chat history
   const { data: chatData, isLoading: isLoadingHistory } =
@@ -624,6 +712,7 @@ function ChatView() {
     setInputValue("");
     setIsLoading(true);
     setLatestResponse(null);
+    setAiStatus("");
 
     try {
       const result = await chatMutation.mutateAsync({
@@ -660,6 +749,7 @@ function ChatView() {
       setLatestResponse(null);
     } finally {
       setIsLoading(false);
+      setAiStatus("");
       // Clear loading state from localStorage
       localStorage.removeItem(`chat-loading-${chatId}`);
     }
@@ -706,48 +796,70 @@ function ChatView() {
               </p>
             </div>
 
-            {/* Centered Input Bar */}
-            <div className="w-full max-w-2xl">
-              <div className="flex items-center gap-2 rounded-xl border bg-white p-2 shadow-sm">
-                <Input
-                  value={inputValue}
-                  onChange={(e) => setInputValue(e.target.value)}
-                  onKeyDown={handleKeyPress}
-                  placeholder="Ask a question about your data..."
-                  className="flex-1 border-0 text-lg focus-visible:ring-0"
-                  disabled={isLoading || chatMutation.isPending}
-                />
-                <Button
-                  onClick={handleSend}
-                  disabled={
-                    !inputValue.trim() || isLoading || chatMutation.isPending
-                  }
-                  size="lg"
-                >
-                  <Send className="h-4 w-4" />
-                </Button>
+            {!hasConnections ? (
+              /* No connections - prompt user to connect data */
+              <div className="w-full max-w-md text-center">
+                <div className="rounded-xl border border-dashed border-gray-300 bg-white p-8 shadow-sm">
+                  <Database className="mx-auto mb-4 h-12 w-12 text-gray-400" />
+                  <h3 className="mb-2 text-lg font-semibold text-gray-800">
+                    Connect a data source
+                  </h3>
+                  <p className="mb-6 text-sm text-gray-500">
+                    To start analyzing your data, connect at least one data source first.
+                  </p>
+                  <Link href="/connections">
+                    <Button size="lg" className="w-full">
+                      Go to Connectors
+                    </Button>
+                  </Link>
+                </div>
               </div>
-            </div>
+            ) : (
+              <>
+                {/* Centered Input Bar */}
+                <div className="w-full max-w-2xl">
+                  <div className="flex items-center gap-2 rounded-xl border bg-white p-2 shadow-sm">
+                    <Input
+                      value={inputValue}
+                      onChange={(e) => setInputValue(e.target.value)}
+                      onKeyDown={handleKeyPress}
+                      placeholder="Ask a question about your data..."
+                      className="flex-1 border-0 text-lg focus-visible:ring-0"
+                      disabled={isLoading || chatMutation.isPending}
+                    />
+                    <Button
+                      onClick={handleSend}
+                      disabled={
+                        !inputValue.trim() || isLoading || chatMutation.isPending
+                      }
+                      size="lg"
+                    >
+                      <Send className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
 
-            {/* Recommended Prompts */}
-            <div className="w-full max-w-2xl">
-              <p className="mb-4 text-center text-sm text-gray-500">
-                Try these example questions:
-              </p>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {recommendedPrompts.map((prompt, index) => (
-                  <button
-                    key={index}
-                    onClick={() => handlePromptClick(prompt)}
-                    className="group rounded-xl border bg-white p-4 text-left shadow-sm transition-all duration-200 hover:border-gray-300 hover:shadow-md"
-                  >
-                    <p className="text-gray-700 group-hover:text-gray-900">
-                      {prompt}
-                    </p>
-                  </button>
-                ))}
-              </div>
-            </div>
+                {/* Recommended Prompts */}
+                <div className="w-full max-w-2xl">
+                  <p className="mb-4 text-center text-sm text-gray-500">
+                    Try these example questions:
+                  </p>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {recommendedPrompts.map((prompt, index) => (
+                      <button
+                        key={index}
+                        onClick={() => handlePromptClick(prompt)}
+                        className="group rounded-xl border bg-white p-4 text-left shadow-sm transition-all duration-200 hover:border-gray-300 hover:shadow-md"
+                      >
+                        <p className="text-gray-700 group-hover:text-gray-900">
+                          {prompt}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         ) : (
           messages.map((message, msgIndex) => {
@@ -790,8 +902,7 @@ function ChatView() {
             );
           })
         )}
-        {(isLoading || chatMutation.isPending) &&
-          latestResponse?.generatedInsights?.trim() !== "" && (
+        {(isLoading || chatMutation.isPending) && (
             <div className="flex items-start gap-3">
               <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gray-700 font-semibold text-white">
                 AI
@@ -799,7 +910,9 @@ function ChatView() {
               <div className="w-full max-w-xs rounded-lg bg-white px-4 py-3 text-gray-900 shadow-sm lg:max-w-3xl">
                 <div className="flex items-center gap-2">
                   <div className="h-4 w-4 animate-spin rounded-full border-2 border-solid border-gray-400 border-r-transparent"></div>
-                  Thinking...
+                  <span className="text-sm text-gray-600">
+                    {aiStatus || "Thinking..."}
+                  </span>
                 </div>
               </div>
             </div>
@@ -807,19 +920,28 @@ function ChatView() {
       </div>
       {!isWelcomeScreen && (
         <div className="border-t bg-white p-4">
+          {!hasConnections && (
+            <p className="mb-2 text-center text-xs text-amber-600">
+              No data sources connected.{" "}
+              <Link href="/connections" className="underline hover:text-amber-700">
+                Connect one
+              </Link>{" "}
+              to start analyzing data.
+            </p>
+          )}
           <div className="flex items-center gap-2">
             <Input
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               onKeyDown={handleKeyPress}
-              placeholder="Ask a question..."
+              placeholder={hasConnections ? "Ask a question..." : "Connect a data source first..."}
               className="flex-1 rounded-xl"
-              disabled={isLoading || chatMutation.isPending}
+              disabled={isLoading || chatMutation.isPending || !hasConnections}
             />
             <Button
               onClick={handleSend}
               disabled={
-                !inputValue.trim() || isLoading || chatMutation.isPending
+                !inputValue.trim() || isLoading || chatMutation.isPending || !hasConnections
               }
               className="rounded-xl"
             >
@@ -840,6 +962,8 @@ interface ChatContextType {
   setIsLoading: React.Dispatch<React.SetStateAction<boolean>>;
   latestResponse: ChatResponse | null;
   setLatestResponse: React.Dispatch<React.SetStateAction<ChatResponse | null>>;
+  aiStatus: string;
+  setAiStatus: React.Dispatch<React.SetStateAction<string>>;
 }
 
 const ChatContext = createContext<ChatContextType | undefined>(undefined);
@@ -858,6 +982,7 @@ function ChatProvider({ children }: { children: ReactNode }) {
   const [latestResponse, setLatestResponse] = useState<ChatResponse | null>(
     null,
   );
+  const [aiStatus, setAiStatus] = useState("");
 
   // Persist loading state across tab switches with expiration
   useEffect(() => {
@@ -908,6 +1033,8 @@ function ChatProvider({ children }: { children: ReactNode }) {
         setIsLoading,
         latestResponse,
         setLatestResponse,
+        aiStatus,
+        setAiStatus,
       }}
     >
       {children}

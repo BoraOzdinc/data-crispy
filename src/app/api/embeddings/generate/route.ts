@@ -1,32 +1,11 @@
 import { google } from "@ai-sdk/google";
-import { BigQuery } from "@google-cloud/bigquery";
 import { embed, generateObject } from "ai";
 import { eq } from "drizzle-orm";
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { env } from "~/env";
+import { bigquery, projectId } from "~/lib/bigquery";
 import { db } from "~/server/db";
 import { schemaSummaryJobs, sources, sourceTables } from "~/server/db/schema";
-
-// BigQuery credentials interface
-interface GoogleCredentials {
-    type: string;
-    project_id: string;
-    private_key_id: string;
-    private_key: string;
-    client_email: string;
-    client_id: string;
-    auth_uri: string;
-    token_uri: string;
-    auth_provider_x509_cert_url: string;
-    client_x509_cert_url: string;
-    universe_domain: string;
-}
-
-const credentials = env.GOOGLE_CREDENTIALS
-    ? JSON.parse(Buffer.from(env.GOOGLE_CREDENTIALS, 'base64').toString()) as GoogleCredentials
-    : undefined;
-const projectId = env.GOOGLE_CLOUD_PROJECT_ID;
 
 /**
  * Generate AI summaries and embeddings for all tables in a BigQuery schema
@@ -46,12 +25,6 @@ async function generateSchemaEmbeddings(
     let jobId: string | undefined;
 
     try {
-        // Initialize BigQuery client
-        const bigquery = new BigQuery({
-            projectId,
-            credentials
-        });
-
         // Check if parent source exists (for job tracking purposes)
         let parentSource = await db.query.sources.findFirst({
             where: eq(sources.fivetranServiceName, sourceType),
@@ -229,9 +202,9 @@ Columns: ${schemaInfo.columns.map(c => `${c.name} (${c.type})`).join(", ")}
                 console.log(`[Schema AI] Generating embedding for ${tableName}`);
                 // Generate embedding using text-embedding-004 model
                 const { embedding } = await embed({
-                    model: google.textEmbeddingModel("text-embedding-004"),
+                    model: google.textEmbeddingModel("text-embedding-005"),
                     value: fullSummaryText,
-                    providerOptions: { google: { dimensions: 1536 } }
+                    providerOptions: { google: { dimensions: 768 } }
                 });
 
                 // Check if table record exists

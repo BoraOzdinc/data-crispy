@@ -1,10 +1,10 @@
-import { and, eq, or } from "drizzle-orm";
+import { and, eq, lt, or, sql } from "drizzle-orm";
 import { type NextRequest, NextResponse } from "next/server";
 import { db } from "~/server/db";
 import { connections } from "~/server/db/schema";
 
-// This is the internal embedding generation logic
-// Imported from the existing generate endpoint
+const MAX_RETRY_COUNT = 3;
+
 async function triggerEmbeddingGeneration(
     schemaName: string,
     sourceType: string,
@@ -38,17 +38,9 @@ async function triggerEmbeddingGeneration(
 
 /**
  * Cron endpoint for processing pending embeddings
- * 
- * This endpoint should be called periodically (e.g., every 1-5 minutes) by a cron service.
- * It finds all connections that need embedding processing and triggers the generation.
- * 
- * Configure in vercel.json:
- * {
- *   "crons": [{
- *     "path": "/api/cron/process-embeddings",
- *     "schedule": "* / 5 * * * *"
- *   }]
- * }
+ *
+ * Runs every 5 minutes via Vercel Cron (configured in vercel.json).
+ * Picks up connections with embeddingStatus "pending" or "failed" (with retry limit).
  */
 export async function GET(request: NextRequest) {
     const startTime = Date.now();
@@ -65,13 +57,17 @@ export async function GET(request: NextRequest) {
     try {
         console.log("[Cron] Starting embedding processing job");
 
-        // Find all connections that need embedding
+        // Find connections that need embedding: pending OR failed with retries remaining
         const pendingConnections = await db.query.connections.findMany({
             where: and(
                 eq(connections.needsEmbedding, true),
                 or(
                     eq(connections.embeddingStatus, "pending"),
-                    eq(connections.embeddingStatus, "")
+                    eq(connections.embeddingStatus, ""),
+                    and(
+                        eq(connections.embeddingStatus, "failed"),
+                        lt(connections.embeddingRetryCount, MAX_RETRY_COUNT)
+                    )
                 )
             ),
         });
@@ -92,7 +88,8 @@ export async function GET(request: NextRequest) {
 
         // Process connections one at a time to avoid overwhelming the system
         for (const connection of pendingConnections) {
-            console.log(`[Cron] Processing connection ${connection.id} (${connection.serviceName})`);
+            const isRetry = connection.embeddingStatus === "failed";
+            console.log(`[Cron] Processing connection ${connection.id} (${connection.serviceName})${isRetry ? ` [retry ${connection.embeddingRetryCount + 1}/${MAX_RETRY_COUNT}]` : ""}`);
 
             // Mark as processing
             await db.update(connections)
@@ -110,24 +107,26 @@ export async function GET(request: NextRequest) {
             );
 
             if (result.success) {
-                // Mark as completed
+                // Mark as completed, reset retry count
                 await db.update(connections)
                     .set({
                         needsEmbedding: false,
                         embeddingStatus: "completed",
                         lastEmbeddingAt: new Date(),
                         embeddingError: null,
+                        embeddingRetryCount: 0,
                     })
                     .where(eq(connections.id, connection.id));
 
                 results.push({ connectionId: connection.id, success: true });
                 console.log(`[Cron] Successfully processed ${connection.id}`);
             } else {
-                // Mark as failed
+                // Mark as failed, increment retry count
                 await db.update(connections)
                     .set({
                         embeddingStatus: "failed",
                         embeddingError: result.error,
+                        embeddingRetryCount: sql`${connections.embeddingRetryCount} + 1`,
                     })
                     .where(eq(connections.id, connection.id));
 
