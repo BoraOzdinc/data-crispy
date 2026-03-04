@@ -3,6 +3,8 @@
 import { Check, Loader2, RefreshCw, Search, Trash2 } from "lucide-react";
 import Image from "next/image";
 import { useState } from "react";
+import { PageShell } from "~/components/page-shell";
+import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Card } from "~/components/ui/card";
 import {
@@ -14,8 +16,6 @@ import {
   DialogTitle,
 } from "~/components/ui/dialog";
 import { Input } from "~/components/ui/input";
-import { Separator } from "~/components/ui/separator";
-import { SidebarTrigger } from "~/components/ui/sidebar";
 import { api, type RouterOutputs } from "~/trpc/react";
 import {
   useCreateConnection,
@@ -105,7 +105,7 @@ const ConnectorCard = ({
           <Button
             variant="ghost"
             size="icon"
-            className="absolute top-2 right-2 h-8 w-8 text-gray-400 hover:text-red-600"
+            className="absolute top-2 right-2 h-8 w-8 text-muted-foreground hover:text-destructive"
             onClick={() => setShowDeleteDialog(true)}
             disabled={isDeleting}
           >
@@ -122,25 +122,25 @@ const ConnectorCard = ({
           />
         </div>
         <h3 className="text-center text-lg font-semibold">{connector.name}</h3>
-        <p className="text-center text-sm text-gray-600">
+        <p className="text-center text-sm text-muted-foreground">
           {connector.description ?? "Connect to sync your data"}
         </p>
         {isIncomplete && (
-          <div className="flex items-center gap-2 text-xs text-amber-600">
-            <span>⚠️ Incomplete setup</span>
-          </div>
+          <Badge variant="outline" className="border-amber-500/50 text-amber-600 dark:text-amber-400">
+            Incomplete setup
+          </Badge>
         )}
         {isConnected && isSyncingFromStatus && (
-          <div className="flex items-center gap-2 text-xs text-blue-600">
-            <Loader2 className="h-3 w-3 animate-spin" />
-            <span>Syncing in progress...</span>
-          </div>
+          <Badge variant="outline" className="border-blue-500/50 text-blue-600 dark:text-blue-400">
+            <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+            Syncing...
+          </Badge>
         )}
         {isConnected &&
           !isSyncingFromStatus &&
           !isIncomplete &&
           lastSyncText && (
-            <p className="text-xs text-gray-500">Last synced: {lastSyncText}</p>
+            <p className="text-xs text-muted-foreground">Last synced: {lastSyncText}</p>
           )}
         <div className="mt-auto w-full space-y-2 pt-4">
           <Button
@@ -314,34 +314,28 @@ export default function Connections() {
   );
 
   return (
-    <div className="flex h-screen flex-col bg-gray-50">
-      <header className="flex h-16 shrink-0 items-center gap-2 border-b bg-white px-4">
-        <SidebarTrigger className="-ml-1" />
-        <Separator
-          orientation="vertical"
-          className="mr-2 data-[orientation=vertical]:h-4"
-        />
-        <h1 className="text-xl font-bold text-gray-900">Manage Connectors</h1>
-        <div className="ml-auto">
-          <Button
-            variant="outline"
-            size="default"
-            onClick={() => void handleRefreshAll()}
-            disabled={refreshingStatus || connectionList.length === 0}
-            className="gap-2"
-          >
-            <RefreshCw
-              className={`h-4 w-4 ${refreshingStatus ? "animate-spin" : ""}`}
-            />
-            Refresh Status
-          </Button>
-        </div>
-      </header>
-      <main className="flex-1 overflow-y-auto p-8">
+    <PageShell
+      title="Manage Connectors"
+      actions={
+        <Button
+          variant="outline"
+          size="default"
+          onClick={() => void handleRefreshAll()}
+          disabled={refreshingStatus || connectionList.length === 0}
+          className="gap-2"
+        >
+          <RefreshCw
+            className={`h-4 w-4 ${refreshingStatus ? "animate-spin" : ""}`}
+          />
+          Refresh Status
+        </Button>
+      }
+    >
+      <div className="p-8">
         <div className="mx-auto w-full">
           {/* Search Bar */}
           <div className="relative mb-8">
-            <Search className="absolute top-1/2 left-3 h-5 w-5 -translate-y-1/2 text-gray-400" />
+            <Search className="absolute top-1/2 left-3 h-5 w-5 -translate-y-1/2 text-muted-foreground" />
             <Input
               type="text"
               placeholder="Search for a connector..."
@@ -407,13 +401,13 @@ export default function Connections() {
           {/* No Results */}
           {filteredSources.length === 0 && (
             <div className="py-12 text-center">
-              <p className="text-gray-600">
+              <p className="text-muted-foreground">
                 No connectors found matching your search.
               </p>
             </div>
           )}
         </div>
-      </main>
-    </div>
+      </div>
+    </PageShell>
   );
 }

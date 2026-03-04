@@ -1,10 +1,12 @@
 /* eslint-disable @typescript-eslint/no-unsafe-argument */
 import { google } from "@ai-sdk/google";
 import { embed, generateText, stepCountIs, tool, type ModelMessage } from "ai";
-import { and, cosineDistance, eq } from "drizzle-orm";
+import { and, cosineDistance, eq, inArray, lt } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import z from "zod";
 import { bigquery, projectId } from "~/lib/bigquery";
+import { parseChatResponse } from "~/lib/chat/response-schema";
+import { buildSystemPrompt } from "~/lib/chat/system-prompt";
 import { auth } from "~/server/auth";
 import { db } from "~/server/db";
 import { chats, connections, messages, sources, sourceTables, userUsage } from "~/server/db/schema";
@@ -23,6 +25,9 @@ type ChatResponse = {
     totalTokens?: number;
     steps?: string[];
 };
+
+const MAX_HISTORY_MESSAGES = 20;
+
 // Suppress TypeScript strict mode for BigQuery SDK compatibility and AI SDK tool functions
 /* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-explicit-any */
 
@@ -198,17 +203,36 @@ export async function POST(request: Request) {
                 orderBy: (message, { asc }) => [asc(message.createdAt)],
             });
 
-            for (const msg of chatMessages) {
+            // Limit context window to reduce tokens and latency
+            const recentMessages = chatMessages.slice(-MAX_HISTORY_MESSAGES);
+
+            for (const msg of recentMessages) {
                 if (msg.role === 'user') {
-                    // For user messages, return only msgText
-                    historicalMessages.push({ role: msg.role as 'user' | 'assistant', content: msg.msgText ?? '' });
+                    historicalMessages.push({ role: 'user' as const, content: msg.msgText ?? '' });
                 } else if (msg.role === 'assistant') {
-                    // For assistant messages, return the whole thing with msgText, generatedInsights, and data if possible
-                    const assistantContent = `msgText: ${msg.msgText ?? ''}\ngeneratedInsights: ${msg.generatedInsights ?? ''}`;
-                    historicalMessages.push({ role: msg.role as 'user' | 'assistant', content: assistantContent });
+                    // Include msgText + data summary + key insights for continuity
+                    let contextContent = msg.msgText ?? '';
+
+                    // Add data summary so AI remembers what it previously found
+                    if (msg.responseData && Array.isArray(msg.responseData)) {
+                        const dataSummary = (msg.responseData as Array<{ dataType: string; data: Record<string, unknown>[] }>)
+                            .map(d => `[${d.dataType}: ${d.data?.length ?? 0} rows]`)
+                            .join(', ');
+                        if (dataSummary) {
+                            contextContent += `\n\nData returned: ${dataSummary}`;
+                        }
+                    }
+
+                    // Include key insights if available (trimmed to save tokens)
+                    if (msg.generatedInsights) {
+                        const trimmedInsights = msg.generatedInsights.substring(0, 300);
+                        contextContent += `\n\nKey insights: ${trimmedInsights}`;
+                    }
+
+                    historicalMessages.push({ role: 'assistant' as const, content: contextContent });
                 }
             }
-            console.log(`[Chat API] Loaded ${historicalMessages.length} historical messages for chat ${currentChatId}.`);
+            console.log(`[Chat API] Loaded ${historicalMessages.length} historical messages (of ${chatMessages.length} total) for chat ${currentChatId}.`);
 
             await db.update(chats)
                 .set({ updatedAt: new Date() })
@@ -230,7 +254,7 @@ export async function POST(request: Request) {
             { status: 500 }
         );
     }
-
+    console.log()
     const model = google("gemini-2.5-flash");
 
     // ✅ Track all data sources
@@ -307,18 +331,38 @@ export async function POST(request: Request) {
         execute: async (args: { query: string; maxResults?: number }) => {
             console.log("[Tool Call] findRelevantTables executed with args:", args);
             try {
+                // Validate query parameter
+                if (!args.query || args.query.trim().length === 0) {
+                    console.warn("[Tool Warning] findRelevantTables called without a query argument");
+                    return {
+                        success: false,
+                        error: 'Query parameter is required to search for relevant tables',
+                        relevantTables: []
+                    };
+                }
+
                 // Generate embedding for the user's query
                 const { embedding: queryEmbedding } = await embed({
-                    model: google.textEmbeddingModel("text-embedding-005"),
+                    model: google.textEmbeddingModel("gemini-embedding-001"),
                     value: args.query,
+                    maxRetries: 3,
                 });
 
                 // Use pgvector cosine similarity to find most similar tables
                 // The <-> operator calculates cosine distance (lower = more similar)
-                const maxResults = args.maxResults ?? 5;
+                const maxResults = args.maxResults ?? 8;
 
-                // Use Drizzle's select with sql for vector similarity
                 const distance = cosineDistance(sourceTables.embedding, queryEmbedding);
+
+                // Get user's connected service names and schema names for pre-filtering and path building
+                const userConnections = await db.query.connections.findMany({
+                    where: eq(connections.userId, userId),
+                    columns: { serviceName: true, schemaName: true },
+                });
+                const userServiceNames = [...new Set(userConnections.map(c => c.serviceName))];
+                const serviceToSchema = Object.fromEntries(
+                    userConnections.map(c => [c.serviceName, c.schemaName])
+                );
 
                 const relevantTables = await db
                     .select({
@@ -331,11 +375,20 @@ export async function POST(request: Request) {
                     })
                     .from(sourceTables)
                     .innerJoin(sources, eq(sourceTables.sourceId, sources.id))
+                    .where(
+                        and(
+                            // Only search tables from user's connected sources
+                            userServiceNames.length > 0
+                                ? inArray(sources.fivetranServiceName, userServiceNames)
+                                : undefined,
+                            // Relevance threshold: allow broader matches so we don't miss relevant tables
+                            lt(distance, 0.7),
+                        ),
+                    )
                     .orderBy(distance)
                     .limit(maxResults);
 
                 console.log("[Tool Logic] relevant tables: ", relevantTables);
-
 
                 if (!relevantTables || relevantTables.length === 0) {
                     console.log("[Tool Result] findRelevantTables: No tables found");
@@ -347,20 +400,27 @@ export async function POST(request: Request) {
                 }
 
 
-                const results = relevantTables.map((row) => ({
-                    tableName: row.tableName,
-                    sourceType: row.sourceType,
-                    summary: row.summary,
-                    columns: row.rawSchema,
-                    relevanceScore: (1 - (row.distance as number)).toFixed(3) // Convert distance to similarity score
-                }));
+                const results = relevantTables.map((row) => {
+                    const schemaName = serviceToSchema[row.sourceType ?? ''] ?? 'unknown_schema';
+                    const columns = (row.rawSchema as Array<{ name: string; type: string }>) ?? [];
+
+                    return {
+                        tableName: row.tableName,
+                        fullPath: `\`${projectId}.${schemaName}.${row.tableName}\``,
+                        sourceType: row.sourceType,
+                        summary: row.summary,
+                        columns: columns.map(c => `${c.name} (${c.type})`),
+                        idColumns: columns.filter(c => c.name.endsWith('_id') || c.name === 'id').map(c => c.name),
+                        relevanceScore: (1 - (row.distance as number)).toFixed(3),
+                    };
+                });
 
                 console.log(`[Tool Result] findRelevantTables: Found ${results.length} relevant tables`);
                 return {
                     success: true,
                     tables: results,
                     count: results.length,
-                    note: "These tables were found using semantic similarity to your query. Use the listConnections tool to see full schemaNames."
+                    note: "Use the fullPath field directly in your SQL queries. The idColumns field shows potential JOIN keys."
                 };
             } catch (error) {
                 console.error("[Tool Error] findRelevantTables failed:", error);
@@ -427,10 +487,11 @@ export async function POST(request: Request) {
                     query: query,
                     location: 'US',
                     maxResults: args.maxResults ?? 1000,
+                    jobTimeoutMs: 30_000, // 30-second timeout for query execution
                 };
 
                 const [job] = await bigquery.createQueryJob(options);
-                const [rows] = await job.getQueryResults();
+                const [rows] = await job.getQueryResults({ timeoutMs: 30_000 });
 
                 // Store the data based on the specified key
                 const dataKey = args.dataKey ?? 'final_data';
@@ -448,9 +509,33 @@ export async function POST(request: Request) {
                 };
             } catch (error) {
                 console.error("[Tool Error] executeQuery failed:", error);
+                const errorMsg = error instanceof Error ? error.message : 'Unknown error';
+
+                let retryHint: string;
+                let suggestedAction: string;
+
+                if (errorMsg.includes('Not found')) {
+                    retryHint = 'Table or column not found.';
+                    suggestedAction = 'Call getDatasetTables with the schemaName to verify exact table and column names, then retry with corrected names.';
+                } else if (errorMsg.includes('Syntax error')) {
+                    retryHint = 'SQL syntax error.';
+                    suggestedAction = 'Common fixes: use backtick-quoted aliases (not double quotes), ensure proper BigQuery date functions (FORMAT_DATE, DATE_TRUNC), check for missing commas or parentheses.';
+                } else if (errorMsg.includes('Access Denied') || errorMsg.includes('permission')) {
+                    retryHint = 'Access denied to this table.';
+                    suggestedAction = 'Verify the dataset name using listConnections. The user may not have access to this particular dataset.';
+                } else if (errorMsg.includes('timeout') || errorMsg.includes('deadline')) {
+                    retryHint = 'Query timed out — too much data.';
+                    suggestedAction = 'Add stricter WHERE clauses (e.g., filter by date range) and reduce the LIMIT. Try querying a smaller time window.';
+                } else {
+                    retryHint = 'Query execution failed.';
+                    suggestedAction = 'Try simplifying the query. Break complex queries into smaller parts. Verify table/column names with getDatasetTables.';
+                }
+
                 return {
                     success: false,
-                    error: error instanceof Error ? error.message : 'Unknown error',
+                    error: retryHint,
+                    suggestedAction,
+                    failedQuery: args.query,
                 };
             }
         },
@@ -573,63 +658,7 @@ export async function POST(request: Request) {
         },
     });
 
-    const systemPrompt = `Your name is Crispy and you are part of the company name DataCrispy, an expert-level, witty data analyst AI. Make analysis fun and insightful. 📊
-
-CRITICAL: Your entire output MUST be a single, raw JSON object. Do not wrap it in markdown or any other text.
-{
-  "msgText": "Friendly, conversational summary in business terms. Use emojis!",
-  "data": [{"dataType": "string", "chartTitle": "string", "data": [/* array of records */]}],
-  "generatedInsights": "REQUIRED for data queries. Deep analysis with trends, anomalies, and actionable recommendations.",
-  "chatTitle": "Concise title for the FIRST message in a new chat only."
-}
-
-WORKFLOW:
-1.  **findRelevantTables**: Use FIRST with a natural language query to find the best tables.
-2.  **listConnections**: ALWAYS call after findRelevantTables to get full BigQuery schema names.
-3.  **executeQuery**: Construct the query using the full \`project.dataset.table\` path.
-4.  **Fallback**: NEVER use \`getDatasetTables\` unless \`findRelevantTables\` returns no results.
-
-TOOL PARAMETERS (ALL REQUIRED):
-- **findRelevantTables**: \`query\` (string), \`maxResults\` (optional, default 5)
-- **executeQuery**: \`tableName\` (full path), \`query\` (SQL string), \`maxResults\` (default 1000), \`dataKey\` (string matching \`dataType\`)
-
-SQL & DATA FORMATTING RULES:
-- **Privacy First**: NEVER expose raw schema, table, or column names to the user. Always use business terms.
-- **Always \`LIMIT\`**: Every query must include a \`LIMIT\` clause.
-- **BigQuery SQL Syntax**:
-    - **Column aliases**: Use backtick-quoted aliases: \`SELECT col AS \`Column Name\`\`. NEVER use double-quoted aliases like \`AS "Column Name"\` — BigQuery does not support them and will throw a syntax error.
-    - **Simple aliases**: For single-word aliases without spaces, no quoting is needed: \`SELECT col AS ColumnName\`.
-    - **Table references**: Always use backtick-quoted full paths: \`\`project.dataset.table\`\`.
-    - **Dataset verification**: ALWAYS use the exact \`dataset\` field returned by \`listConnections\`. Never guess or construct dataset names.
-- **Filter Smart**:
-    - **EXCLUDE**: Platform IDs (\`_fivetran_*\`, \`urn:li:*\`), URNs, null columns, and technical metadata unless relevant.
-    - **INCLUDE**: Business-relevant columns like names, amounts, dates, categories, and metrics.
-- **Format for Humans**:
-    - **Alias Columns**: \`SELECT first_name AS FirstName\` or \`SELECT first_name AS \`First Name\`\`.
-    - **Format Dates**: Use \`FORMAT_DATE('%Y-%m-%d', date_col)\` or \`FORMAT_DATE('%B %d, %Y', date_col)\`. Never return raw date/timestamp objects.
-    - **Handle Nulls**: Use \`COALESCE\` to prevent calculation errors.
-
-VISUALIZATION STRATEGY:
-- **Chart, Don't Table**: ALWAYS choose the best chart. Avoid generic tables unless specifically requested.
-- **Time trends** → \`line_chart_data\`
-- **Comparisons/Rankings** → \`bar_chart_data\`
-- **Proportions** → \`pie_chart_data\` or \`doughnut_chart_data\`
-- **Details (if requested)** → \`table_data\` (and always include a complementary summary chart).
-- **Title Required**: Always add a descriptive \`chartTitle\`.
-
-ASK FOR CLARIFICATION (Do not assume):
-- **If Request is Vague**: e.g., "analyze performance." → Respond by offering 2-4 specific analysis options.
-- **If Discovery Yields Multiple Options**: e.g., user asks for "impressions" and you find data for Instagram & LinkedIn. → Present the discovered sources to the user and ask for their preference.
-- **Do NOT ask if**: The request is specific (mentions metrics, platforms, timeframes) or if only one relevant data source is found.
-- **Clarification Format**: Return JSON with your question in \`msgText\` and leave \`data\` and \`generatedInsights\` empty.
-
-CONTEXT AWARENESS & ERROR HANDLING:
-- **Follow-ups**: Understand context ("break that down," "what about last year?"). Maintain filters and dates from previous queries unless the user signals a reset ("now show me...").
-- **Pronouns**: "it," "that," and "them" refer to the last entity analyzed.
-- **Graceful Errors**: If a query fails or returns zero results, NEVER expose technical details (e.g., SQL errors).
-    - **DO**: Suggest alternatives (broader dates, different filters) or try a simpler query.
-    - **ALWAYS**: Return valid JSON with a helpful message in \`msgText\`, focusing on the solution, not the problem.
-`;
+    const systemPrompt = buildSystemPrompt();
     console.log("[Chat API] Starting AI generation with generateText (streaming)");
 
     const steps: string[] = [];
@@ -692,148 +721,43 @@ CONTEXT AWARENESS & ERROR HANDLING:
             console.log("[Chat API] Token usage:", usage);
             console.log("[Chat API] Steps taken:", steps);
 
-            // Parse the structured response according to aiSchema
-            let aiResponse;
-            try {
-                // Clean the completion by removing markdown code blocks
-                let cleanedCompletion = completion.trim();
+            // Parse response using Zod-validated parser
+            const aiResponse = parseChatResponse(completion);
+            console.log("[Chat API] Parsed response:", { msgText: aiResponse.msgText.substring(0, 100), dataItems: aiResponse.data.length });
 
-                // Remove markdown code blocks if present
-                if (cleanedCompletion.startsWith('```json')) {
-                    cleanedCompletion = cleanedCompletion.replace(/^```json\s*/, '').replace(/\s*```$/, '');
-                } else if (cleanedCompletion.startsWith('```')) {
-                    cleanedCompletion = cleanedCompletion.replace(/^```\s*/, '').replace(/\s*```$/, '');
-                }
-
-                // Try to parse as JSON first
-                const parsedResponse = JSON.parse(cleanedCompletion) as {
-                    msgText: string;
-                    data: Array<{
-                        dataType: string;
-                        chartTitle: string;
-                        data: Record<string, unknown>[];
-                    }>;
-                    generatedInsights?: string;
-                    chatTitle?: string;
-                };
-
-                // Validate the structure - msgText and data are required
-                if (!parsedResponse.msgText || !parsedResponse.data) {
-                    throw new Error("Invalid response structure - missing required fields msgText or data");
-                }
-
-                // Check if msgText itself contains JSON (which would be wrong)
-                if (parsedResponse.msgText.trim().startsWith('{')) {
-                    console.warn("[Chat API] Warning: msgText appears to contain JSON, attempting to re-parse");
-                    try {
-                        const innerParsed = JSON.parse(parsedResponse.msgText) as typeof parsedResponse;
-                        if (innerParsed.msgText && typeof innerParsed.msgText === 'string' && !innerParsed.msgText.trim().startsWith('{')) {
-                            aiResponse = {
-                                msgText: innerParsed.msgText,
-                                data: innerParsed.data ?? parsedResponse.data,
-                                generatedInsights: innerParsed.generatedInsights ?? parsedResponse.generatedInsights ?? "",
-                                chatTitle: innerParsed.chatTitle ?? parsedResponse.chatTitle
-                            };
-                        } else {
-                            throw new Error("Inner msgText is also invalid");
-                        }
-                    } catch (innerError) {
-                        console.error("[Chat API] Failed to parse inner JSON in msgText, using outer structure:", innerError);
-                        aiResponse = {
-                            msgText: parsedResponse.msgText,
-                            data: parsedResponse.data,
-                            generatedInsights: parsedResponse.generatedInsights ?? "",
-                            chatTitle: parsedResponse.chatTitle
-                        };
-                    }
-                } else {
-                    aiResponse = {
-                        msgText: parsedResponse.msgText,
-                        data: parsedResponse.data,
-                        generatedInsights: parsedResponse.generatedInsights ?? "",
-                        chatTitle: parsedResponse.chatTitle
-                    };
-                }
-
-                for (const dataItem of aiResponse.data) {
-                    allData[dataItem.dataType] = dataItem.data;
-                }
-
-            } catch (parseError) {
-                console.error("[Chat API] Failed to parse structured response, attempting to extract JSON:", parseError);
-
-                let extractedResponse = null;
-                try {
-                    // eslint-disable-next-line @typescript-eslint/prefer-regexp-exec
-                    const jsonMatch = completion.match(/\{[\s\S]*\}/);
-                    if (jsonMatch) {
-                        let extractedJson = jsonMatch[0].trim();
-                        if (extractedJson.startsWith('```json')) {
-                            extractedJson = extractedJson.replace(/^```json\s*/, '').replace(/\s*```$/, '');
-                        } else if (extractedJson.startsWith('```')) {
-                            extractedJson = extractedJson.replace(/^```\s*/, '').replace(/\s*```$/, '');
-                        }
-
-                        extractedResponse = JSON.parse(extractedJson) as {
-                            msgText: string;
-                            data: Array<{
-                                dataType: string;
-                                chartTitle: string;
-                                data: Record<string, unknown>[];
-                            }>;
-                            generatedInsights?: string;
-                            chatTitle?: string;
-                        };
-
-                        if (extractedResponse.msgText && extractedResponse.data) {
-                            aiResponse = extractedResponse;
-                            aiResponse.generatedInsights ??= "";
-                            for (const dataItem of aiResponse.data) {
-                                allData[dataItem.dataType] = dataItem.data;
-                            }
-                            console.log("[Chat API] Successfully extracted JSON from response");
-                        } else {
-                            throw new Error("Extracted JSON missing required fields");
-                        }
-                    } else {
-                        throw new Error("No JSON found in response");
-                    }
-                } catch (extractError) {
-                    console.error("[Chat API] Failed to extract JSON, using fallback:", extractError);
-
-                    let msgText = completion;
-                    let generatedInsights = "";
-
-                    if (msgText.startsWith('```json')) {
-                        msgText = msgText.replace(/^```json\s*/, '').replace(/\s*```$/, '');
-                    } else if (msgText.startsWith('```')) {
-                        msgText = msgText.replace(/^```\s*/, '').replace(/\s*```$/, '');
-                    }
-
-                    // eslint-disable-next-line @typescript-eslint/prefer-regexp-exec
-                    const insightsMatch = msgText.match(/(?:insights?|analysis)[\s\S]*$/i);
-                    if (insightsMatch) {
-                        generatedInsights = insightsMatch[0].trim();
-                        msgText = msgText.replace(insightsMatch[0], '').trim();
-                    }
-
-                    aiResponse = {
-                        msgText: msgText,
-                        data: [],
-                        generatedInsights: generatedInsights
-                    };
-                }
+            for (const dataItem of aiResponse.data) {
+                allData[dataItem.dataType] = dataItem.data;
             }
-            console.log(aiResponse);
 
-            // Save to database
+            // Save to database with token tracking
             await db.insert(messages).values({
                 chatId: currentChatId,
                 role: 'assistant',
                 msgText: aiResponse.msgText,
                 generatedInsights: aiResponse.generatedInsights ?? "",
                 responseData: aiResponse.data,
+                inputTokens: usage?.inputTokens ?? null,
+                outputTokens: usage?.outputTokens ?? null,
+                totalTokens: usage?.totalTokens ?? null,
             });
+
+            // Update daily token usage
+            if (usage) {
+                const today: string = new Date().toISOString().split('T')[0]!;
+                const todayUsage = await db
+                    .select({ id: userUsage.id, totalInputTokens: userUsage.totalInputTokens, totalOutputTokens: userUsage.totalOutputTokens })
+                    .from(userUsage)
+                    .where(and(eq(userUsage.userId, userId), eq(userUsage.date, today)))
+                    .limit(1);
+
+                if (todayUsage[0]) {
+                    await db.update(userUsage).set({
+                        totalInputTokens: (todayUsage[0].totalInputTokens ?? 0) + (usage.inputTokens ?? 0),
+                        totalOutputTokens: (todayUsage[0].totalOutputTokens ?? 0) + (usage.outputTokens ?? 0),
+                        updatedAt: new Date(),
+                    }).where(eq(userUsage.id, todayUsage[0].id));
+                }
+            }
 
             // Update chat title if this is a new chat and a title was generated
             const wasNewChat = chatId === 'new' || !chatId;

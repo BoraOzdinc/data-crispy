@@ -155,6 +155,13 @@
       "when": 1766055335291,
       "tag": "0021_quick_carlie_cooper",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1772616437681,
+      "tag": "0022_luxuriant_microchip",
+      "breakpoints": true
     }
   ]
 }

@@ -202,7 +202,7 @@ Columns: ${schemaInfo.columns.map(c => `${c.name} (${c.type})`).join(", ")}
                 console.log(`[Schema AI] Generating embedding for ${tableName}`);
                 // Generate embedding using text-embedding-004 model
                 const { embedding } = await embed({
-                    model: google.textEmbeddingModel("text-embedding-005"),
+                    model: google.textEmbeddingModel("gemini-embedding-001"),
                     value: fullSummaryText,
                     providerOptions: { google: { dimensions: 768 } }
                 });

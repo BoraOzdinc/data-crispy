@@ -1,6 +1,7 @@
 import "~/styles/globals.css";
 
 import { type Metadata } from "next";
+import { ThemeProvider } from "next-themes";
 import { Poppins } from "next/font/google";
 
 import { AuthGuard } from "~/components/auth-guard";
@@ -25,16 +26,23 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`${poppins.variable}`}>
+    <html lang="en" className={`${poppins.variable}`} suppressHydrationWarning>
       <body>
-        <TRPCReactProvider>
-          <AuthProvider>
-            <AuthGuard>
-              <ConditionalLayout>{children}</ConditionalLayout>
-            </AuthGuard>
-          </AuthProvider>
-        </TRPCReactProvider>
-        <Toaster />
+        <ThemeProvider
+          attribute="class"
+          defaultTheme="system"
+          enableSystem
+          disableTransitionOnChange={false}
+        >
+          <TRPCReactProvider>
+            <AuthProvider>
+              <AuthGuard>
+                <ConditionalLayout>{children}</ConditionalLayout>
+              </AuthGuard>
+            </AuthProvider>
+          </TRPCReactProvider>
+          <Toaster />
+        </ThemeProvider>
       </body>
     </html>
   );

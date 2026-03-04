@@ -1,4 +1,5 @@
 import { and, eq } from "drizzle-orm";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { Avatar, AvatarFallback, AvatarImage } from "~/components/ui/avatar";
@@ -63,28 +64,28 @@ export default async function ProfilePage() {
   }
 
   return (
-    <div className="flex h-screen flex-col bg-gray-50">
-      <header className="flex h-16 shrink-0 items-center gap-2 border-b bg-white px-4">
+    <div className="flex h-screen flex-col bg-background">
+      <header className="flex h-14 shrink-0 items-center gap-2 border-b bg-background/80 px-4 backdrop-blur-sm">
         <SidebarTrigger className="-ml-1" />
         <Separator
           orientation="vertical"
           className="mr-2 data-[orientation=vertical]:h-4"
         />
-        <h1 className="text-xl font-bold text-gray-900">Your Profile</h1>
+        <h1 className="text-lg font-semibold text-foreground">Your Profile</h1>
       </header>
 
       <main className="flex-1 overflow-y-auto p-6">
         <div className="mx-auto max-w-4xl space-y-8">
           {/* Profile Information Card */}
-          <div className="bg-card rounded-lg border p-6 shadow-sm">
+          <div className="rounded-lg border bg-card p-6 shadow-sm">
             <h3 className="mb-4 text-xl font-semibold">Account Information</h3>
             <div className="flex items-center space-x-4">
-              <Avatar className="h-20 w-20">
+              <Avatar className="h-20 w-20 ring-2 ring-primary/20 ring-offset-2 ring-offset-background">
                 <AvatarImage
                   src={userData.image ?? undefined}
                   alt={userData.name ?? "User"}
                 />
-                <AvatarFallback className="text-xl">
+                <AvatarFallback className="bg-primary text-lg text-primary-foreground">
                   {userData.name?.charAt(0)?.toUpperCase() ??
                     userData.email.charAt(0).toUpperCase()}
                 </AvatarFallback>
@@ -99,12 +100,12 @@ export default async function ProfilePage() {
           </div>
 
           {/* Subscription Card */}
-          <div className="bg-card rounded-lg border p-6 shadow-sm">
+          <div className="rounded-lg border bg-card p-6 shadow-sm">
             <h3 className="mb-4 text-xl font-semibold">Subscription</h3>
             <div className="space-y-4">
-              <div className="bg-muted/50 flex flex-col gap-4 rounded-md p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-col gap-4 rounded-md bg-muted/50 p-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <p className="text-muted-foreground text-sm font-medium">
+                  <p className="text-sm font-medium text-muted-foreground">
                     Current Plan
                   </p>
                   <p className="text-2xl font-bold capitalize">
@@ -113,11 +114,9 @@ export default async function ProfilePage() {
                 </div>
                 {userData.tier !== "beta" && (
                   <Button asChild size="lg" className="w-full sm:w-auto">
-                    <a
-                      href={`http://localhost:3000/portal?customer_id=${userData.polarCustomerId}&theme=light`}
-                    >
+                    <Link href="/subscription">
                       Manage Subscription
-                    </a>
+                    </Link>
                   </Button>
                 )}
               </div>
@@ -136,7 +135,7 @@ export default async function ProfilePage() {
 
           {/* Usage Limits Card */}
           {usageData && (
-            <div className="bg-card rounded-lg border p-6 shadow-sm">
+            <div className="rounded-lg border bg-card p-6 shadow-sm">
               <h3 className="mb-4 text-xl font-semibold">Usage Limits</h3>
               <UsageLimits
                 chatMessagesToday={usageData.chatMessagesToday}

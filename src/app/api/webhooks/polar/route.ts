@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { polar } from "~/lib/polar";
 
 import { db } from "~/server/db";
-import { users } from "~/server/db/schema";
+import { orders, subscriptions, users } from "~/server/db/schema";
 
 export const POST = Webhooks({
     webhookSecret: process.env.POLAR_WEBHOOK_SECRET!,
@@ -211,12 +211,29 @@ export const POST = Webhooks({
                 .set(updateData)
                 .where(eq(users.id, payload.data.customer.externalId));
 
+            // Upsert local subscription record
+            const priceData = subscribedPlan.prices?.[0];
+            await db.insert(subscriptions).values({
+                userId: payload.data.customer.externalId,
+                polarSubscriptionId: payload.data.id,
+                polarProductId: payload.data.productId,
+                status: "active",
+                currentPeriodStart: payload.data.currentPeriodStart ? new Date(payload.data.currentPeriodStart) : null,
+                currentPeriodEnd: payload.data.currentPeriodEnd ? new Date(payload.data.currentPeriodEnd) : null,
+                cancelAtPeriodEnd: false,
+                productName: subscribedPlan.name,
+                priceAmount: priceData && 'priceAmount' in priceData ? priceData.priceAmount : null,
+                priceInterval: priceData && 'recurringInterval' in priceData ? priceData.recurringInterval : null,
+                tier: tierValue,
+            }).onConflictDoUpdate({
+                target: subscriptions.polarSubscriptionId,
+                set: { status: "active", tier: tierValue, productName: subscribedPlan.name, updatedAt: new Date() },
+            });
+
             console.log(`Successfully created subscription for user ${subscribed_user[0].email} with tier ${tierValue}`);
 
         } catch (error) {
             console.error('Error in onSubscriptionCreated:', error);
-            // Optionally, you could throw the error to make the webhook fail and retry
-            // throw error;
         }
     },
     onSubscriptionUpdated: async (payload) => {
@@ -298,6 +315,17 @@ export const POST = Webhooks({
                 .set(updateData)
                 .where(eq(users.id, subscribed_user[0].id));
 
+            // Update local subscription record
+            await db.update(subscriptions).set({
+                status: payload.data.status ?? "active",
+                polarProductId: payload.data.productId,
+                currentPeriodStart: payload.data.currentPeriodStart ? new Date(payload.data.currentPeriodStart) : undefined,
+                currentPeriodEnd: payload.data.currentPeriodEnd ? new Date(payload.data.currentPeriodEnd) : undefined,
+                productName: subscribedPlan.name,
+                tier: tierValue,
+                updatedAt: new Date(),
+            }).where(eq(subscriptions.polarSubscriptionId, payload.data.id));
+
             console.log(`Successfully updated user ${subscribed_user[0].email} from tier ${subscribed_user[0].tier} to tier ${tierValue}`);
 
         } catch (error) {
@@ -328,6 +356,12 @@ export const POST = Webhooks({
                 .set({ tier: null })
                 .where(eq(users.id, payload.data.customer.externalId));
 
+            // Update local subscription record
+            await db.update(subscriptions).set({
+                status: "revoked",
+                updatedAt: new Date(),
+            }).where(eq(subscriptions.polarSubscriptionId, payload.data.id));
+
             console.log(`Subscription revoked for user ${revokedUser[0].email} - tier set to null`);
 
         } catch (error) {
@@ -353,6 +387,13 @@ export const POST = Webhooks({
             }
 
             // Log cancellation - user still has access until period end (revoked event handles actual removal)
+            await db.update(subscriptions).set({
+                status: "canceled",
+                cancelAtPeriodEnd: true,
+                canceledAt: new Date(),
+                updatedAt: new Date(),
+            }).where(eq(subscriptions.polarSubscriptionId, payload.data.id));
+
             console.log(`Subscription canceled for user ${canceledUser[0].email} - access continues until period end`);
 
         } catch (error) {
@@ -433,7 +474,14 @@ export const POST = Webhooks({
                 return;
             }
 
-            // User reversed their cancellation - log it (tier is still active, no change needed)
+            // User reversed their cancellation
+            await db.update(subscriptions).set({
+                status: "active",
+                cancelAtPeriodEnd: false,
+                canceledAt: null,
+                updatedAt: new Date(),
+            }).where(eq(subscriptions.polarSubscriptionId, payload.data.id));
+
             console.log(`Subscription uncanceled for user ${uncanceledUser[0].email} - cancellation reversed`);
 
         } catch (error) {
@@ -460,8 +508,14 @@ export const POST = Webhooks({
                 return;
             }
 
-            // Log refund - tier revocation is handled by onSubscriptionRevoked if Polar cancels the subscription
-            // If manual intervention is needed, this log helps identify affected users
+            // Update order status if it exists locally
+            const orderPayload = payload.data as { id?: string; customer?: { externalId?: string }; subscription_id?: string };
+            if (orderPayload.id) {
+                await db.update(orders).set({
+                    status: "refunded",
+                }).where(eq(orders.polarOrderId, orderPayload.id));
+            }
+
             console.warn(`Order refunded for user ${refundedUser[0].email} - manual review may be needed`);
 
         } catch (error) {

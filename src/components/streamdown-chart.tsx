@@ -314,9 +314,9 @@ export function StreamdownChart({
   }
 
   return (
-    <div className="my-4 overflow-hidden rounded-lg border bg-white">
+    <div className="my-4 overflow-hidden rounded-lg border bg-card">
       {title && (
-        <h4 className="border-b bg-gray-50 p-4 font-medium text-gray-900">
+        <h4 className="border-b bg-muted p-4 font-medium text-foreground">
           {title}
         </h4>
       )}
