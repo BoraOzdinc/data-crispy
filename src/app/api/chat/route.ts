@@ -360,9 +360,12 @@ export async function POST(request: Request) {
                     columns: { serviceName: true, schemaName: true },
                 });
                 const userServiceNames = [...new Set(userConnections.map(c => c.serviceName))];
-                const serviceToSchema = Object.fromEntries(
-                    userConnections.map(c => [c.serviceName, c.schemaName])
-                );
+                // Map serviceName → ordered list of schemaNames (most recently synced first)
+                const serviceToSchemas: Record<string, string[]> = {};
+                for (const c of userConnections) {
+                    serviceToSchemas[c.serviceName] ??= [];
+                    serviceToSchemas[c.serviceName]!.push(c.schemaName);
+                }
 
                 const relevantTables = await db
                     .select({
@@ -401,12 +404,14 @@ export async function POST(request: Request) {
 
 
                 const results = relevantTables.map((row) => {
-                    const schemaName = serviceToSchema[row.sourceType ?? ''] ?? 'unknown_schema';
+                    const schemas = serviceToSchemas[row.sourceType ?? ''] ?? [];
+                    const primarySchema = schemas[0] ?? 'unknown_schema';
                     const columns = (row.rawSchema as Array<{ name: string; type: string }>) ?? [];
 
                     return {
                         tableName: row.tableName,
-                        fullPath: `\`${projectId}.${schemaName}.${row.tableName}\``,
+                        fullPath: `\`${projectId}.${primarySchema}.${row.tableName}\``,
+                        alternativePaths: schemas.slice(1).map(s => `\`${projectId}.${s}.${row.tableName}\``),
                         sourceType: row.sourceType,
                         summary: row.summary,
                         columns: columns.map(c => `${c.name} (${c.type})`),
@@ -439,7 +444,7 @@ export async function POST(request: Request) {
         parameters: z.object({
             tableName: z.string().describe('Full table name: project.dataset.table'),
             query: z.string().describe('Simple SQL query string to execute'),
-            maxResults: z.number().optional().default(1000).describe('Max rows to return (default: 1000)'),
+            maxResults: z.number().optional().default(200).describe('Max rows to return (default: 200; increase only for raw data exports)'),
             dataKey: z.string().optional().default('final_data').describe('Data key to store results under (e.g., chart_data, table_data, final_data)')
         }),
         // @ts-expect-error - AI SDK tool function typing
@@ -463,7 +468,7 @@ export async function POST(request: Request) {
 
                 // Add LIMIT if not already present in the query
                 if (!query.toLowerCase().includes('limit')) {
-                    query += ` LIMIT ${args.maxResults ?? 1000}`;
+                    query += ` LIMIT ${args.maxResults ?? 200}`;
                 }
 
                 console.log("[Tool Logic] executeQuery: Built query:", { query });
@@ -483,10 +488,22 @@ export async function POST(request: Request) {
                     console.warn("[Tool Logic] executeQuery: Dry-run failed, proceeding anyway");
                 }
 
+                // Cost guard: refuse queries that would scan more than 500MB
+                const SCAN_LIMIT_MB = 500;
+                if (estimatedMB > SCAN_LIMIT_MB) {
+                    console.warn(`[Tool Logic] executeQuery: Blocked — estimated scan ${estimatedMB}MB exceeds ${SCAN_LIMIT_MB}MB limit`);
+                    return {
+                        success: false,
+                        error: `Query would scan ~${estimatedMB}MB which exceeds the ${SCAN_LIMIT_MB}MB safety limit.`,
+                        suggestedAction: 'Add a date range filter (e.g., WHERE date >= DATE_SUB(CURRENT_DATE(), INTERVAL 12 MONTH)) or aggregate more aggressively to reduce data scanned.',
+                        estimatedScanMB: estimatedMB,
+                    };
+                }
+
                 const options = {
                     query: query,
                     location: 'US',
-                    maxResults: args.maxResults ?? 1000,
+                    maxResults: args.maxResults ?? 200,
                     jobTimeoutMs: 30_000, // 30-second timeout for query execution
                 };
 
@@ -658,6 +675,127 @@ export async function POST(request: Request) {
         },
     });
 
+    // Get sample rows from a table to understand actual data values before writing queries
+    const getSampleDataTool = tool({
+        description: 'Get sample rows from a table to understand actual data values, date formats, enum values, and column content. Call this after findRelevantTables and before writing complex queries on an unfamiliar table.',
+        parameters: z.object({
+            tableName: z.string().describe('Full table path from findRelevantTables fullPath (e.g., `project.dataset.table`)'),
+            columns: z.array(z.string()).optional().describe('Specific column names to sample (optional, defaults to all columns)'),
+            limit: z.number().optional().default(5).describe('Number of sample rows (default: 5, max: 10)'),
+        }),
+        // @ts-expect-error - AI SDK tool function typing
+        execute: async (args: { tableName: string; columns?: string[]; limit?: number }) => {
+            console.log("[Tool Call] getSampleData executed with args:", args);
+            try {
+                const limitVal = Math.min(args.limit ?? 5, 10);
+                const colClause = args.columns?.length
+                    ? args.columns.map(c => `\`${c}\``).join(', ')
+                    : '*';
+                const query = `SELECT ${colClause} FROM ${args.tableName} LIMIT ${limitVal}`;
+
+                // Dry-run guard — sample queries should be cheap
+                let estimatedMB = 0;
+                try {
+                    const [dryRunJob] = await bigquery.createQueryJob({ query, location: 'US', dryRun: true });
+                    estimatedMB = Math.round(Number(dryRunJob.metadata?.statistics?.totalBytesProcessed ?? 0) / 1024 / 1024);
+                } catch { /* proceed */ }
+
+                if (estimatedMB > 50) {
+                    return {
+                        success: false,
+                        error: `Sample query would scan ~${estimatedMB}MB. Specify column names to reduce scan size.`,
+                        suggestedAction: 'Pass the specific columns you need as the columns parameter.',
+                    };
+                }
+
+                const [job] = await bigquery.createQueryJob({ query, location: 'US', jobTimeoutMs: 15_000 });
+                const [rows] = await job.getQueryResults({ timeoutMs: 15_000 });
+
+                console.log(`[Tool Result] getSampleData: Returned ${rows.length} sample rows from ${args.tableName}`);
+                return {
+                    success: true,
+                    sampleRows: rows,
+                    rowCount: rows.length,
+                    note: 'Use these sample values to understand date formats, categories, and value ranges when writing your SQL query.',
+                };
+            } catch (error) {
+                console.error("[Tool Error] getSampleData failed:", error);
+                return {
+                    success: false,
+                    error: error instanceof Error ? error.message : 'Unknown error',
+                };
+            }
+        },
+    });
+
+    // Get statistical summaries for columns (min, max, distinct count, null count)
+    const getColumnStatsTool = tool({
+        description: 'Get statistical summaries for specific columns: min/max values, distinct count, and null count. Use for date columns to confirm available date ranges, or numeric columns to understand value distributions before querying.',
+        parameters: z.object({
+            tableName: z.string().describe('Full table path from findRelevantTables fullPath (e.g., `project.dataset.table`)'),
+            columns: z.array(z.string()).describe('Column names to get statistics for (e.g., ["created_at", "revenue", "status"])'),
+        }),
+        // @ts-expect-error - AI SDK tool function typing
+        execute: async (args: { tableName: string; columns: string[] }) => {
+            console.log("[Tool Call] getColumnStats executed with args:", args);
+            try {
+                if (!args.columns.length) {
+                    return { success: false, error: 'At least one column name is required.' };
+                }
+
+                const statsParts = args.columns.map(col =>
+                    `MIN(\`${col}\`) AS \`${col}_min\`, MAX(\`${col}\`) AS \`${col}_max\`, COUNT(DISTINCT \`${col}\`) AS \`${col}_distinct\`, COUNTIF(\`${col}\` IS NULL) AS \`${col}_nulls\``
+                ).join(', ');
+                const query = `SELECT COUNT(*) AS total_rows, ${statsParts} FROM ${args.tableName}`;
+
+                // Cost guard for stats queries
+                let estimatedMB = 0;
+                try {
+                    const [dryRunJob] = await bigquery.createQueryJob({ query, location: 'US', dryRun: true });
+                    estimatedMB = Math.round(Number(dryRunJob.metadata?.statistics?.totalBytesProcessed ?? 0) / 1024 / 1024);
+                } catch { /* proceed */ }
+
+                if (estimatedMB > 200) {
+                    return {
+                        success: false,
+                        error: `Stats query would scan ~${estimatedMB}MB. Try with fewer columns.`,
+                        suggestedAction: 'Specify only 1-2 key columns (e.g., the date column and one metric column).',
+                    };
+                }
+
+                const [job] = await bigquery.createQueryJob({ query, location: 'US', jobTimeoutMs: 30_000 });
+                const [rows] = await job.getQueryResults({ timeoutMs: 30_000 });
+
+                const rawRow = rows[0] as Record<string, unknown> | undefined;
+                if (!rawRow) return { success: false, error: 'No data returned from stats query.' };
+
+                const columnStats: Record<string, { min: unknown; max: unknown; distinctCount: unknown; nullCount: unknown }> = {};
+                for (const col of args.columns) {
+                    columnStats[col] = {
+                        min: rawRow[`${col}_min`],
+                        max: rawRow[`${col}_max`],
+                        distinctCount: rawRow[`${col}_distinct`],
+                        nullCount: rawRow[`${col}_nulls`],
+                    };
+                }
+
+                console.log(`[Tool Result] getColumnStats: Stats for ${args.columns.length} columns from ${args.tableName}`);
+                return {
+                    success: true,
+                    totalRows: rawRow.total_rows,
+                    columnStats,
+                    note: 'Use min/max dates to set appropriate WHERE clauses and avoid scanning empty date ranges.',
+                };
+            } catch (error) {
+                console.error("[Tool Error] getColumnStats failed:", error);
+                return {
+                    success: false,
+                    error: error instanceof Error ? error.message : 'Unknown error',
+                };
+            }
+        },
+    });
+
     const systemPrompt = buildSystemPrompt();
     console.log("[Chat API] Starting AI generation with generateText (streaming)");
 
@@ -669,6 +807,8 @@ export async function POST(request: Request) {
         listConnections: "Checking your connections...",
         executeQuery: "Running query...",
         getDatasetTables: "Discovering table schemas...",
+        getSampleData: "Previewing sample data...",
+        getColumnStats: "Analyzing column statistics...",
     };
 
     // Create a streaming response for real-time status updates
@@ -701,6 +841,8 @@ export async function POST(request: Request) {
                     listConnections: listConnectionsTool,
                     executeQuery: executeQueryTool,
                     getDatasetTables: getDatasetTablesTool,
+                    getSampleData: getSampleDataTool,
+                    getColumnStats: getColumnStatsTool,
                 },
                 onStepFinish: async (step) => {
                     if (step.toolCalls && step.toolCalls.length > 0) {
@@ -714,7 +856,7 @@ export async function POST(request: Request) {
                         await sendEvent({ type: "status", message: "Generating response..." });
                     }
                 },
-                stopWhen: stepCountIs(10)
+                stopWhen: stepCountIs(15)
             });
 
             console.log("[Chat API] AI generation finished. Raw completion:", completion);

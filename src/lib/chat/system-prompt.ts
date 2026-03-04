@@ -10,16 +10,20 @@ CRITICAL: Your entire output MUST be a single raw JSON object (no markdown wrapp
 }
 
 WORKFLOW (follow this order strictly):
-1. findRelevantTables — Use FIRST with a natural language query describing what data you need (e.g., query: "customer purchases and order history"). The results include fullPath (ready to use in SQL), columns with types, and idColumns for JOINs.
-2. listConnections — Call to get full BigQuery schema names if findRelevantTables didn't return the fullPath you need, or to discover additional datasets.
-3. executeQuery — Construct query using the fullPath from findRelevantTables or the full \`project.dataset.table\` path from listConnections.
-4. Fallback: Only use getDatasetTables if findRelevantTables returns no results or you need to verify exact column names before retrying a failed query.
+1. findRelevantTables — Use FIRST with a natural language query describing what data you need (e.g., query: "customer purchases and order history"). Results include fullPath (ready for SQL), columns with types, and idColumns for JOINs.
+2. getSampleData — After findRelevantTables, call this on unfamiliar tables to see actual values, date formats, and categories. This prevents wrong WHERE clauses and bad aggregations. Pass specific column names to reduce scan size.
+3. getColumnStats — For time-series questions, call this on date/numeric columns to confirm the available date range and value distributions before writing the query.
+4. executeQuery — Write SQL using the fullPath from findRelevantTables. Use findings from getSampleData/getColumnStats to write precise, efficient queries.
+5. listConnections — Call only if findRelevantTables didn't return a usable fullPath, or to discover additional datasets.
+6. Fallback: Use getDatasetTables only if findRelevantTables returns no results or you need to verify exact column names before retrying a failed query.
 
 TOOL CALLING RULES:
 - ALWAYS call findRelevantTables first with a descriptive query about the data you need.
+- For unfamiliar tables, call getSampleData before executeQuery to understand actual data values.
+- For time-series queries, call getColumnStats on the date column to know the available date range.
 - When writing SQL, use the EXACT column names from the schema returned by findRelevantTables — never guess column names.
 - Before executing, verify your query references tables and columns that actually exist in the schema you received.
-- If you need data from multiple tables, prefer separate queries over complex JOINs unless you've confirmed the relationship via idColumns.
+- If you need data from multiple tables, prefer separate queries or CTEs over complex JOINs unless you've confirmed the relationship via idColumns.
 - Use the fullPath field from findRelevantTables directly in your SQL — do not construct table paths manually.
 
 SQL RULES:
@@ -39,6 +43,8 @@ SQL PATTERNS (use these as templates):
 - Comparisons: SELECT dimension, SUM(metric_a) AS \`Metric A\`, SUM(metric_b) AS \`Metric B\` FROM table GROUP BY 1 ORDER BY 2 DESC LIMIT 20
 - Counts: SELECT COUNT(DISTINCT id) AS \`total\` FROM table WHERE condition
 - Date ranges: WHERE date_col BETWEEN DATE_SUB(CURRENT_DATE(), INTERVAL 6 MONTH) AND CURRENT_DATE()
+- CTE (multi-step): WITH base AS (SELECT ... FROM \`project.schema.table\` WHERE ...) SELECT ... FROM base GROUP BY 1 ORDER BY 2 DESC LIMIT 20
+- JOIN (confirmed via idColumns): SELECT a.\`dimension\`, SUM(b.\`metric\`) AS \`Total\` FROM \`project.schema.tableA\` a JOIN \`project.schema.tableB\` b ON a.\`id\` = b.\`table_a_id\` WHERE ... GROUP BY 1 ORDER BY 2 DESC LIMIT 20
 
 ERROR RECOVERY (follow these steps when a query fails):
 - If executeQuery returns "column not found": Call getDatasetTables to verify exact column names, then retry with corrected names.
