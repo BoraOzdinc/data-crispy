@@ -26,7 +26,7 @@ export function parseChatResponse(rawText: string): ParsedChatResponse {
 
   // Try direct JSON parse
   try {
-    const parsed = JSON.parse(cleaned);
+    const parsed: unknown = JSON.parse(cleaned);
     const result = chatResponseSchema.safeParse(parsed);
     if (result.success) return result.data;
   } catch {
@@ -34,10 +34,10 @@ export function parseChatResponse(rawText: string): ParsedChatResponse {
   }
 
   // Try extracting JSON from text
-  const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+  const jsonMatch = /\{[\s\S]*\}/u.exec(cleaned);
   if (jsonMatch) {
     try {
-      const parsed = JSON.parse(jsonMatch[0]);
+      const parsed: unknown = JSON.parse(jsonMatch[0]);
       const result = chatResponseSchema.safeParse(parsed);
       if (result.success) return result.data;
     } catch {

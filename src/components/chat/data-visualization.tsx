@@ -16,7 +16,7 @@ function inferChartType(dataType: string): "bar" | "line" | "pie" | "doughnut" {
   return "bar";
 }
 
-function findNameField(fields: string[], sampleData: Record<string, unknown>): string | undefined {
+function findNameField(fields: string[], _sampleData: Record<string, unknown>): string | undefined {
   return fields.find(
     (f) =>
       f.toLowerCase().includes("name") ||
